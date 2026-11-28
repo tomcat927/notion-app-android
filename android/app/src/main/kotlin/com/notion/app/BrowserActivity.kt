@@ -6,11 +6,14 @@ import android.content.ClipboardManager
 import android.content.ClipData
 import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Rect
 import android.graphics.Typeface
 import android.text.TextUtils
 import android.net.Uri
 import android.os.Build
+import android.util.Base64
 import android.util.TypedValue
 import android.os.Bundle
 import android.view.Gravity
@@ -30,6 +33,7 @@ import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.TextView
 import android.widget.Toast
+import java.io.ByteArrayOutputStream
 import java.util.Locale
 
 class BrowserActivity : Activity() {
@@ -209,6 +213,19 @@ class BrowserActivity : Activity() {
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         BrowserWebViewHolder.cancelIdleRelease()
+        if (requestCode == PICK_IMAGE_REQUEST_CODE) {
+            val uri = data?.data ?: data?.clipData?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.uri
+            if (resultCode != RESULT_OK || uri == null) {
+                writeBrowserLog(
+                    "editor toolbar [image] pick cancelled: resultCode=" + resultCode +
+                        " dataNull=" + (data == null),
+                )
+                return
+            }
+            writeBrowserLog("editor toolbar [image] picked uri=$uri")
+            injectImageAsPaste(uri)
+            return
+        }
         if (requestCode == FILE_CHOOSER_REQUEST_CODE) {
             val isOk = resultCode == RESULT_OK
             val parsed = if (isOk) {
@@ -498,13 +515,96 @@ class BrowserActivity : Activity() {
     }
 
     private fun runInsertImage() {
-        val view = webView ?: return
-        view.evaluateJavascript(
-            "(function(){try{return (window.__nliteInsertImage?window.__nliteInsertImage():'NOFUNC')" +
-                "catch(e){return 'ERR:'+e}})()",
-        ) { result ->
-            writeBrowserLog("editor toolbar [image] -> $result")
+        // 先让网页记住当前编辑位置：选图期间 Activity 会切走，WebView 失焦后
+        // Notion 的 contenteditable 选区可能丢失，记下来选完图再聚焦派发粘贴。
+        webView?.evaluateJavascript(
+            "(function(){try{return (window.__nliteRememberEditable?" +
+                "window.__nliteRememberEditable():'NOFUNC')}catch(e){return 'ERR:'+e}})()",
+        ) { r -> writeBrowserLog("editor toolbar [image] remember -> $r") }
+
+        val intent = Intent(Intent.ACTION_GET_CONTENT).apply {
+            type = "image/*"
+            addCategory(Intent.CATEGORY_OPENABLE)
         }
+        try {
+            startActivityForResult(intent, PICK_IMAGE_REQUEST_CODE)
+        } catch (e: ActivityNotFoundException) {
+            writeBrowserLog("editor toolbar [image] no image picker: $e")
+            Toast.makeText(this, "没有可用的图片选择器", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    /**
+     * 把选中的图片压缩成 JPEG，Base64 后交给网页：JS 侧构造真实 File 并派发 paste 事件，
+     * 由 Notion 自己的粘贴上传链路处理（不依赖网页插入菜单的 DOM 结构）。
+     */
+    private fun injectImageAsPaste(uri: Uri) {
+        Thread {
+            try {
+                val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                    ?: throw IllegalStateException("openInputStream returned null")
+
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+                val maxDim = 1600
+                var sample = 1
+                while (bounds.outWidth / (sample * 2) >= maxDim ||
+                    bounds.outHeight / (sample * 2) >= maxDim
+                ) {
+                    sample *= 2
+                }
+                val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+                val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+                    ?: throw IllegalStateException("decode returned null")
+
+                val scale = minOf(
+                    1f,
+                    maxDim.toFloat() / maxOf(decoded.width, decoded.height).coerceAtLeast(1),
+                )
+                val scaled = if (scale < 1f) {
+                    Bitmap.createScaledBitmap(
+                        decoded,
+                        (decoded.width * scale).toInt().coerceAtLeast(1),
+                        (decoded.height * scale).toInt().coerceAtLeast(1),
+                        true,
+                    )
+                } else {
+                    decoded
+                }
+                val bos = ByteArrayOutputStream()
+                scaled.compress(Bitmap.CompressFormat.JPEG, 82, bos)
+                val outW = scaled.width
+                val outH = scaled.height
+                if (scaled !== decoded) decoded.recycle()
+                scaled.recycle()
+                val jpeg = bos.toByteArray()
+                val b64 = Base64.encodeToString(jpeg, Base64.NO_WRAP)
+                writeBrowserLog(
+                    "editor toolbar [image] encoded " + jpeg.size / 1024 + "KB" +
+                        " base64=" + b64.length / 1024 + "KB " + outW + "x" + outH,
+                )
+
+                runOnUiThread {
+                    val view = webView ?: return@runOnUiThread
+                    view.requestFocus()
+                    (getSystemService(INPUT_METHOD_SERVICE) as? InputMethodManager)
+                        ?.showSoftInput(view, 0)
+                    val js = "(function(){try{return (window.__nlitePasteImage?" +
+                        "window.__nlitePasteImage('data:image/jpeg;base64," + b64 + "'):'NOFUNC')" +
+                        "}catch(e){return 'ERR:'+e}})()"
+                    view.evaluateJavascript(js) { r ->
+                        writeBrowserLog("editor toolbar [image] paste -> $r")
+                    }
+                    view.postDelayed({
+                        view.evaluateJavascript(
+                            "(window.__nliteLastPasteResult||'pending')",
+                        ) { r -> writeBrowserLog("editor toolbar [image] result -> $r") }
+                    }, 4000)
+                }
+            } catch (t: Throwable) {
+                runOnUiThread { writeBrowserLog("editor toolbar [image] inject failed: $t") }
+            }
+        }.start()
     }
 
     private fun createEditorButton(
@@ -998,6 +1098,9 @@ class BrowserActivity : Activity() {
         const val EXTRA_CREATE_ERROR = "createError"
         private const val FILE_CHOOSER_REQUEST_CODE = 9031
 
+        /** 原生工具栏「图片」按钮打开系统相册选图；与 WebChromeClient 的文件选择器分开。 */
+        private const val PICK_IMAGE_REQUEST_CODE = 9032
+
         /**
          * 隐藏 Notion 移动网页自带的「键盘动作栏」(容器背景 --c-keyActBarBac)，
          * 并提供 __nliteClickAction(name)：在隐藏但仍可点的网页动作栏里点击对应按钮，
@@ -1042,18 +1145,75 @@ class BrowserActivity : Activity() {
     if (!r) return 'NOT_FOUND btns=' + info;
     return r;
   };
-  window.__nliteInsertImage = function() {
-    var r = (window.__nliteClickAction ? window.__nliteClickAction('add') : 'NOADD');
-    setTimeout(function() {
-      try {
-        var els = document.querySelectorAll('div,button,[role="button"],[role="menuitem"]');
-        for (var i = 0; i < els.length; i++) {
-          var t = (els[i].innerText || els[i].getAttribute('aria-label') || '').trim();
-          if (t === '图片' || t === 'Image') { els[i].click(); return; }
+  window.__nliteRememberEditable = function() {
+    try {
+      var el = document.activeElement;
+      if (el && el !== document.body && el.isContentEditable) {
+        window.__nliteLastEditable = el;
+      } else {
+        var eds = document.querySelectorAll('[contenteditable="true"]');
+        for (var i = 0; i < eds.length; i++) {
+          if (eds[i].offsetParent) { window.__nliteLastEditable = eds[i]; break; }
         }
-      } catch (e) {}
-    }, 400);
-    return r;
+      }
+      var t = window.__nliteLastEditable;
+      return t ? (t.tagName + ':' + (t.getAttribute('data-block-id') || 'no-block')) : 'NONE';
+    } catch (e) { return 'ERR:' + e; }
+  };
+  window.__nlitePasteImage = function(dataUrl) {
+    try {
+      var m = /^data:([^;]+);base64,([\s\S]*)$/.exec(dataUrl || '');
+      if (!m) return 'BAD_DATA';
+      var bin = atob(m[2]);
+      var arr = new Uint8Array(bin.length);
+      for (var i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+      var type = m[1];
+      var name = 'pasted-' + Date.now() + (type.indexOf('png') >= 0 ? '.png' : '.jpg');
+      var file = new File([arr], name, { type: type });
+      var target = window.__nliteLastEditable;
+      if (!target || !document.contains(target)) target = document.activeElement;
+      if (!target || target === document.body) {
+        var eds = document.querySelectorAll('[contenteditable="true"]');
+        for (var k = 0; k < eds.length; k++) {
+          if (eds[k].offsetParent) { target = eds[k]; break; }
+        }
+      }
+      if (!target) return 'NO_TARGET';
+      try { target.focus(); } catch (e) {}
+      var before = document.querySelectorAll('img').length;
+      window.__nliteLastPasteResult = 'dispatched';
+      function fire(kind) {
+        var dt = new DataTransfer();
+        dt.items.add(file);
+        var ev;
+        if (kind === 'paste') {
+          ev = new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true });
+        } else {
+          var r = target.getBoundingClientRect();
+          ev = new DragEvent('drop', {
+            dataTransfer: dt, bubbles: true, cancelable: true,
+            clientX: r.left + 20, clientY: r.top + 20
+          });
+        }
+        return target.dispatchEvent(ev) ? 'notPrevented' : 'prevented';
+      }
+      var state = fire('paste');
+      setTimeout(function() {
+        var after = document.querySelectorAll('img').length;
+        if (after > before) {
+          window.__nliteLastPasteResult = 'ok:imgs=' + before + '->' + after;
+          return;
+        }
+        var s2 = 'try-drop';
+        try { s2 = fire('drop'); } catch (e2) { s2 = 'drop-err'; }
+        setTimeout(function() {
+          var a2 = document.querySelectorAll('img').length;
+          window.__nliteLastPasteResult =
+            (a2 > before ? 'drop-ok:imgs=' + before + '->' + a2 : 'no-change:' + s2);
+        }, 2500);
+      }, 2500);
+      return 'PASTE:' + state + ' imgs=' + before + ' target=' + target.tagName;
+    } catch (e) { return 'ERR:' + e; }
   };
   return 'READY';
 })();
