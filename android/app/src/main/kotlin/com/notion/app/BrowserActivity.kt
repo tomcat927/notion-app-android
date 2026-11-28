@@ -446,15 +446,11 @@ class BrowserActivity : Activity() {
             editorButtonParams(),
         )
         bar.addView(
-            createEditorButton("@", "提及") { runWebAction("mention", "mention") },
+            createEditorButton("颜色", "颜色") { runWebAction("color", "color") },
             editorButtonParams(),
         )
         bar.addView(
-            createEditorButton("评论", "comment") { runWebAction("comment", "comment") },
-            editorButtonParams(),
-        )
-        bar.addView(
-            createEditorButton("图片", "image") { runWebAction("image", "image") },
+            createEditorButton("更多", "更多") { runWebAction("more", "more") },
             editorButtonParams(),
         )
         bar.addView(
@@ -994,7 +990,9 @@ class BrowserActivity : Activity() {
     var r = null;
     if (name === 'add') r = clickBy(function(b, i){ return i === 0; });
     else if (name === 'turninto') r = clickBy(function(b){ return /turn into|转换成|convert/i.test(label(b)); });
-    else if (name === 'mention') r = clickBy(function(b){ return /mention|提及|@/.test(label(b)); });
+    else if (name === 'color') r = clickBy(function(b){ return /颜色|color/i.test(label(b)); });
+    else if (name === 'more') r = clickBy(function(b){ return /更多|more/i.test(label(b)); });
+    else if (name === 'mention') r = clickBy(function(b){ return /mention|提及|^@/.test(label(b)); });
     else if (name === 'comment') r = clickBy(function(b){ return /comment|评论|回复/i.test(label(b)); });
     else if (name === 'image') r = clickBy(function(b){ return /image|图片|photo|media|上传/i.test(label(b)); });
     if (!r) return 'NOT_FOUND btns=' + info;
