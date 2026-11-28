@@ -47,6 +47,7 @@ class BrowserActivity : Activity() {
     private var webView: WebView? = null
     private lateinit var editorToolbar: LinearLayout
     private lateinit var editorFormatRow: HorizontalScrollView
+    private lateinit var turnIntoPanel: LinearLayout
     private var loadingPageId: String = ""
     private var isPageLoadPending: Boolean = false
     private var fileChooserCallback: ValueCallback<Array<Uri>>? = null
@@ -436,6 +437,15 @@ class BrowserActivity : Activity() {
             LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f),
         )
 
+        turnIntoPanel = createTurnIntoPanel()
+        root.addView(
+            turnIntoPanel,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ),
+        )
+
         editorToolbar = createEditorToolbar()
         root.addView(
             editorToolbar,
@@ -479,7 +489,10 @@ class BrowserActivity : Activity() {
             editorButtonParams(),
         )
         bar.addView(
-            createEditorButton("转换", "转换成") { runWebAction("turninto", "turninto") },
+            createEditorButton("转换", "转换成") {
+                turnIntoPanel.visibility =
+                    if (turnIntoPanel.visibility == View.VISIBLE) View.GONE else View.VISIBLE
+            },
             editorButtonParams(),
         )
         bar.addView(
@@ -570,6 +583,90 @@ class BrowserActivity : Activity() {
 
     private fun editorButtonParams(): LinearLayout.LayoutParams =
         LinearLayout.LayoutParams(dp(64), ViewGroup.LayoutParams.MATCH_PARENT)
+
+    /** 「转换」的原生九宫格：3 列网格，点某项后由 JS 打开 Notion 自带块类型菜单并命中该项。 */
+    private fun createTurnIntoPanel(): LinearLayout {
+        val panel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(0xFFFFFFFF.toInt())
+            visibility = View.GONE
+            setPadding(dp(8), dp(6), dp(8), dp(6))
+        }
+        // key 与 JS 里的别名表保持一致；icon 用字形，label 为用户看到的名称。
+        val items = listOf(
+            Triple("text", "T", "文本"),
+            Triple("h1", "H1", "标题 1"),
+            Triple("h2", "H2", "标题 2"),
+            Triple("h3", "H3", "标题 3"),
+            Triple("bullet", "•", "项目符号"),
+            Triple("number", "1.", "编号"),
+            Triple("todo", "☑", "待办"),
+            Triple("toggle", "▸", "折叠"),
+            Triple("quote", "❝", "引用"),
+            Triple("divider", "—", "分割线"),
+            Triple("code", "</>", "代码"),
+            Triple("page", "▤", "页面"),
+        )
+        items.chunked(3).forEach { rowItems ->
+            val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            rowItems.forEach { item ->
+                row.addView(
+                    createTurnIntoCell(item.first, item.second, item.third),
+                    LinearLayout.LayoutParams(0, dp(60), 1f),
+                )
+            }
+            repeat(3 - rowItems.size) {
+                row.addView(View(this), LinearLayout.LayoutParams(0, dp(60), 1f))
+            }
+            panel.addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(60)))
+        }
+        return panel
+    }
+
+    private fun createTurnIntoCell(key: String, icon: String, label: String): LinearLayout {
+        val cell = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            isClickable = true
+            setOnClickListener {
+                turnIntoPanel.visibility = View.GONE
+                runTurnInto(key, label)
+            }
+        }
+        cell.addView(
+            TextView(this).apply {
+                text = icon
+                textSize = 17f
+                gravity = Gravity.CENTER
+                setTextColor(0xFF37352F.toInt())
+            },
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f),
+        )
+        cell.addView(
+            TextView(this).apply {
+                text = label
+                textSize = 11f
+                gravity = Gravity.CENTER
+                setTextColor(0xFF6B6B6B.toInt())
+            },
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(20)),
+        )
+        return cell
+    }
+
+    private fun runTurnInto(key: String, label: String) {
+        val view = webView ?: return
+        view.requestFocus()
+        view.evaluateJavascript(
+            "(function(){try{return (window.__nliteTurnInto?" +
+                "window.__nliteTurnInto('" + key + "'):'NOFUNC')}catch(e){return 'ERR:'+e}})()",
+        ) { r -> writeBrowserLog("editor toolbar [turninto:$key] fired -> $r") }
+        view.postDelayed({
+            view.evaluateJavascript("(window.__nliteLastTurnResult||'pending')") { r ->
+                writeBrowserLog("editor toolbar [turninto:$key] result -> $r")
+            }
+        }, 1800)
+    }
 
     private fun sendCtrlKey(keyCode: Int, shift: Boolean = false) {
         val view = webView ?: return
@@ -708,6 +805,7 @@ class BrowserActivity : Activity() {
         imm?.hideSoftInputFromWindow(window.decorView.windowToken, 0)
         webView?.clearFocus()
         editorFormatRow.visibility = View.GONE
+        turnIntoPanel.visibility = View.GONE
         editorToolbar.visibility = View.GONE
     }
 
@@ -722,6 +820,9 @@ class BrowserActivity : Activity() {
             val target = if (imeVisible) View.VISIBLE else View.GONE
             if (editorToolbar.visibility != target) {
                 editorToolbar.visibility = target
+            }
+            if (target != View.VISIBLE) {
+                turnIntoPanel.visibility = View.GONE
             }
         }
     }
@@ -1285,6 +1386,87 @@ class BrowserActivity : Activity() {
       }, 2500);
       return 'PASTE:' + state + ' imgs=' + before + ' target=' + target.tagName;
     } catch (e) { return 'ERR:' + e; }
+  };
+  var TURN_ALIASES = {
+    text: ['文本', 'text', '正文'],
+    h1: ['标题 1', '标题1', 'heading 1', 'h1'],
+    h2: ['标题 2', '标题2', 'heading 2', 'h2'],
+    h3: ['标题 3', '标题3', 'heading 3', 'h3'],
+    bullet: ['项目符号列表', '项目符号', '无序列表', 'bulleted list'],
+    number: ['编号列表', '编号', '数字列表', 'numbered list'],
+    todo: ['待办列表', '待办事项', '待办', 'to-do list', 'todo'],
+    toggle: ['折叠列表', '折叠', 'toggle list', 'toggle'],
+    quote: ['引用', 'quote'],
+    divider: ['分割线', 'divider'],
+    code: ['代码', 'code'],
+    page: ['页面', 'page']
+  };
+  function nnorm(s) { return (s || '').toLowerCase().replace(/\s+/g, ''); }
+  function visibleMenuRoots() {
+    var roots = Array.prototype.slice.call(
+      document.querySelectorAll('[role="menu"],[role="dialog"],[role="listbox"],[data-radix-popper-content-wrapper]')
+    );
+    return roots.filter(function(r) {
+      var b = r.getBoundingClientRect();
+      return b.width > 0 && b.height > 0;
+    });
+  }
+  window.__nliteTurnInto = function(key) {
+    window.__nliteLastTurnResult = 'pending';
+    var opened = (window.__nliteClickAction ? window.__nliteClickAction('turninto') : 'NOBAR');
+    if (String(opened).indexOf('OK') !== 0) {
+      window.__nliteLastTurnResult = 'open-fail:' + opened;
+      return opened;
+    }
+    var aliases = (TURN_ALIASES[key] || [key]).map(nnorm);
+    var tries = 0;
+    var timer = setInterval(function() {
+      tries++;
+      var roots = visibleMenuRoots();
+      var scopeEls = [];
+      if (roots.length) {
+        for (var r = 0; r < roots.length; r++) {
+          scopeEls = scopeEls.concat(Array.prototype.slice.call(roots[r].querySelectorAll('*')));
+        }
+      } else {
+        scopeEls = Array.prototype.slice.call(
+          document.querySelectorAll('[role="menuitem"],[role="option"],[role="button"]')
+        );
+      }
+      var labels = [];
+      var hit = null;
+      for (var i = 0; i < scopeEls.length; i++) {
+        var el = scopeEls[i];
+        var b = el.getBoundingClientRect();
+        if (!b.width || !b.height) continue;
+        var t = (el.innerText || '').replace(/\s+/g, ' ').trim();
+        if (!t || t.length > 24) continue;
+        var childSame = false;
+        for (var c = 0; c < el.children.length; c++) {
+          if (((el.children[c].innerText || '').replace(/\s+/g, ' ').trim()) === t) {
+            childSame = true;
+            break;
+          }
+        }
+        if (childSame) continue;
+        if (labels.indexOf(t) < 0) labels.push(t);
+        var n = nnorm(t);
+        for (var a = 0; a < aliases.length; a++) {
+          if (n === aliases[a] || n.indexOf(aliases[a]) >= 0) { hit = el; break; }
+        }
+        if (hit) break;
+      }
+      if (hit) {
+        clearInterval(timer);
+        var target = hit.closest('[role="menuitem"],[role="option"],[role="button"],button') || hit;
+        try { target.click(); } catch (e) { try { hit.click(); } catch (e2) {} }
+        window.__nliteLastTurnResult = 'clicked:' + (hit.innerText || '').trim();
+      } else if (tries >= 12) {
+        clearInterval(timer);
+        window.__nliteLastTurnResult = 'miss:' + labels.slice(0, 40).join('|');
+      }
+    }, 120);
+    return 'FIRED';
   };
   return 'READY';
 })();
