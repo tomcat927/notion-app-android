@@ -204,13 +204,31 @@ class BrowserActivity : Activity() {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         BrowserWebViewHolder.cancelIdleRelease()
         if (requestCode == FILE_CHOOSER_REQUEST_CODE) {
-            val result = if (resultCode == RESULT_OK) {
+            val isOk = resultCode == RESULT_OK
+            val result = if (isOk) {
                 WebChromeClient.FileChooserParams.parseResult(resultCode, data)
             } else {
                 null
             }
-            fileChooserCallback?.onReceiveValue(result)
+            val dataUri = data?.data
+            val clipCount = data?.clipData?.itemCount ?: 0
+            writeBrowserLog(
+                "file chooser result: resultCode=" + resultCode +
+                    "(" + (if (isOk) "RESULT_OK" else "RESULT_CANCELED/other") + ")" +
+                    " dataNull=" + (data == null) +
+                    " dataUri=" + dataUri +
+                    " clipCount=" + clipCount +
+                    " callbackNull=" + (fileChooserCallback == null) +
+                    " parsedCount=" + (result?.size ?: -1) +
+                    " parsedUris=" + (result?.take(3)?.joinToString(",") ?: ""),
+            )
+            val callback = fileChooserCallback
             fileChooserCallback = null
+            if (callback != null) {
+                callback.onReceiveValue(result)
+            } else {
+                writeBrowserLog("file chooser result dropped: fileChooserCallback was null")
+            }
             return
         }
         super.onActivityResult(requestCode, resultCode, data)
@@ -558,9 +576,21 @@ class BrowserActivity : Activity() {
         fileChooserCallback?.onReceiveValue(null)
         fileChooserCallback = filePathCallback
         return try {
-            startActivityForResult(fileChooserParams.createIntent(), FILE_CHOOSER_REQUEST_CODE)
+            val chooserIntent = fileChooserParams.createIntent()
+            writeBrowserLog(
+                "file chooser requested: acceptTypes=" +
+                    (fileChooserParams.acceptTypes?.joinToString(",") ?: "") +
+                    " mode=" + fileChooserParams.mode +
+                    " action=" + chooserIntent.action +
+                    " type=" + chooserIntent.type +
+                    " extraMime=" +
+                    (chooserIntent.getStringArrayExtra(Intent.EXTRA_MIME_TYPES)?.joinToString(",") ?: "") +
+                    " allowMultiple=" + chooserIntent.getBooleanExtra(Intent.EXTRA_ALLOW_MULTIPLE, false),
+            )
+            startActivityForResult(chooserIntent, FILE_CHOOSER_REQUEST_CODE)
             true
-        } catch (_: ActivityNotFoundException) {
+        } catch (e: ActivityNotFoundException) {
+            writeBrowserLog("file chooser launch failed: ActivityNotFoundException ${e.message}")
             fileChooserCallback = null
             Toast.makeText(this, "没有可用的文件选择器", Toast.LENGTH_SHORT).show()
             false
