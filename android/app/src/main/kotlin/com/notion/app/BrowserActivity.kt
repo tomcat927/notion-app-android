@@ -45,7 +45,8 @@ class BrowserActivity : Activity() {
     private lateinit var browserLoadingMessage: TextView
     private lateinit var browserLoadingRetryButton: Button
     private var webView: WebView? = null
-    private lateinit var editorToolbar: HorizontalScrollView
+    private lateinit var editorToolbar: LinearLayout
+    private lateinit var editorFormatRow: HorizontalScrollView
     private var loadingPageId: String = ""
     private var isPageLoadPending: Boolean = false
     private var fileChooserCallback: ValueCallback<Array<Uri>>? = null
@@ -438,7 +439,10 @@ class BrowserActivity : Activity() {
         editorToolbar = createEditorToolbar()
         root.addView(
             editorToolbar,
-            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48)),
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ),
         )
 
         return root
@@ -448,7 +452,14 @@ class BrowserActivity : Activity() {
      * 贴键盘的原生编辑工具栏（方案 A）：仅在输入法弹出时显示，位于 WebView 下方、
      * 随 adjustResize 自动顶到键盘正上方。动作通过 evaluateJavascript 驱动网页编辑器。
      */
-    private fun createEditorToolbar(): HorizontalScrollView {
+    private fun createEditorToolbar(): LinearLayout {
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(0xFFFFFFFF.toInt())
+            visibility = View.GONE
+        }
+
+        // 第一排：常用动作（可横向滑动看更多，复刻官方工具栏左滑）。
         val bar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -475,6 +486,14 @@ class BrowserActivity : Activity() {
             createEditorButton("颜色", "颜色") { runWebAction("color", "color") },
             editorButtonParams(),
         )
+        // Aa：展开/收起第二排字体格式（复刻官方 Aa 面板）。
+        bar.addView(
+            createEditorButton("Aa", "字体格式") {
+                editorFormatRow.visibility =
+                    if (editorFormatRow.visibility == View.VISIBLE) View.GONE else View.VISIBLE
+            },
+            editorButtonParams(),
+        )
         bar.addView(
             createEditorButton("更多", "更多") { runWebAction("more", "more") },
             editorButtonParams(),
@@ -483,19 +502,70 @@ class BrowserActivity : Activity() {
             createEditorButton("收起", "收起键盘") { hideIme() },
             editorButtonParams(),
         )
-        return HorizontalScrollView(this).apply {
+        container.addView(
+            HorizontalScrollView(this).apply {
+                isFillViewport = false
+                isHorizontalScrollBarEnabled = false
+                setBackgroundColor(0xFFFFFFFF.toInt())
+                addView(
+                    bar,
+                    ViewGroup.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                    ),
+                )
+            },
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48)),
+        )
+
+        // 第二排：字体格式（键盘快捷键驱动 Notion 富文本，复刻官方 B/I/U/S/链接/代码）。
+        val formatBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setBackgroundColor(0xFFF7F8FA.toInt())
+            setPadding(dp(4), 0, dp(4), 0)
+        }
+        val bold = createEditorButton("B", "加粗") { sendCtrlKey(KeyEvent.KEYCODE_B) }
+        bold.setTypeface(bold.typeface, Typeface.BOLD)
+        formatBar.addView(bold, editorButtonParams())
+        val italic = createEditorButton("I", "斜体") { sendCtrlKey(KeyEvent.KEYCODE_I) }
+        italic.setTypeface(italic.typeface, Typeface.ITALIC)
+        formatBar.addView(italic, editorButtonParams())
+        val underline = createEditorButton("U", "下划线") { sendCtrlKey(KeyEvent.KEYCODE_U) }
+        underline.paintFlags = underline.paintFlags or android.graphics.Paint.UNDERLINE_TEXT_FLAG
+        formatBar.addView(underline, editorButtonParams())
+        val strike = createEditorButton("S", "删除线") {
+            sendCtrlKey(KeyEvent.KEYCODE_S, shift = true)
+        }
+        strike.paintFlags = strike.paintFlags or android.graphics.Paint.STRIKE_THRU_TEXT_FLAG
+        formatBar.addView(strike, editorButtonParams())
+        formatBar.addView(
+            createEditorButton("链接", "链接") { sendCtrlKey(KeyEvent.KEYCODE_K) },
+            editorButtonParams(),
+        )
+        formatBar.addView(
+            createEditorButton("代码", "行内代码") { sendCtrlKey(KeyEvent.KEYCODE_E) },
+            editorButtonParams(),
+        )
+        editorFormatRow = HorizontalScrollView(this).apply {
             isFillViewport = false
             isHorizontalScrollBarEnabled = false
-            setBackgroundColor(0xFFFFFFFF.toInt())
+            setBackgroundColor(0xFFF7F8FA.toInt())
             visibility = View.GONE
             addView(
-                bar,
+                formatBar,
                 ViewGroup.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT,
                     ViewGroup.LayoutParams.MATCH_PARENT,
                 ),
             )
         }
+        container.addView(
+            editorFormatRow,
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48)),
+        )
+
+        return container
     }
 
     private fun editorButtonParams(): LinearLayout.LayoutParams =
@@ -637,6 +707,7 @@ class BrowserActivity : Activity() {
         val imm = getSystemService(INPUT_METHOD_SERVICE) as? InputMethodManager
         imm?.hideSoftInputFromWindow(window.decorView.windowToken, 0)
         webView?.clearFocus()
+        editorFormatRow.visibility = View.GONE
         editorToolbar.visibility = View.GONE
     }
 
