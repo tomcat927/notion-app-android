@@ -128,6 +128,18 @@ GET /v1/blocks/{page_id}/children?page_size=100
 - 预热缓存：约 50s 灌到 **20.3MB / ~1875 文件** 后走平。
 - 结论：预热能"削峰"但不稳定；硬上限是链路。**同条件方差 4–5×，禁止单次 A/B 下定量结论**。
 
+### 5.3b 正确协议 A/B（2026-11-29 定稿，4 篇，每页独立清缓存）
+方法：每页单独 `force-stop → 清缓存 → 只开该页`（真冷）；预热组 `force-stop → 清缓存 → 启 MainActivity 预热到走平 → **不杀进程** → 只开该页`。
+| 页面 | 真冷 rcPeak / kbPeak / loadFirst | 预热后 rcPeak / kbPeak / loadFirst |
+|---|---|---|
+| 刷机(5c) | 361 / 5.5MB / 0 | 393 / 6.6MB / 17.6s |
+| 邮箱(7c) | 820 / 10.7MB / 0 | **108 / 0.8MB / 5.3s** |
+| 出租房(0c) | 703 / 9.4MB / 0 | 817 / 10.2MB / 7.1s |
+| 图床(2c) | 595 / 8.8MB / 32.5s | **102 / 1.7MB / 5.5s** |
+- 结论：预热 **2/4 页收益巨大（≈热基线），2/4 页几乎无收益**；stall 簇 7/8 仍在。**预热可削峰但不可靠**，与历史结论一致。
+- `aif.*` 全部样本 **0 次 / 0ms**（修复前 30207ms）→ `aif.notion` 拦截冷场景确认有效。
+- 方法学教训：① 批量跑不能只清一次缓存（后面的页会沾前面公共 chunk）；② 预热后 **不能 force-stop**（索引未落盘=白预热）。
+
 ### 5.4 不要动的点（历史踩坑结论）
 - `cacheMode` 保持 `LOAD_DEFAULT`：改 `LOAD_CACHE_ELSE_NETWORK` 会忽略 `no-cache` 吃到旧版 SPA 外壳。
 - 不要用 `pushState/popstate` 做笔记间跳转：Notion SPA 自身 pushState 不触发 `onPageFinished`，会堆积历史 → 返回栈 bug（`a0149ef`/`edb1f6f`）。
