@@ -666,14 +666,9 @@ class BrowserActivity : Activity() {
                 // 关面板 -> 回放一次真实触摸重新进入 Notion 编辑态（动作栏只认真实触摸）-> 驱动转换。
                 // 普通正文块可用；公式块等无动作栏的类型会 open-fail（只提示，不改正文）。
                 closeTurnInto(reshowIme = false)
-                if (hasLastWebTouch) {
-                    webView?.postDelayed({ replayWebTap() }, 150L)
-                } else {
-                    webView?.postDelayed({ refocusEditable() }, 150L)
-                    webView?.postDelayed({ showImeAndLog() }, 450L)
-                }
+                webView?.postDelayed({ replayBlockTap() }, 250L)
                 webView?.postDelayed({ logBarState() }, 1100L)
-                webView?.postDelayed({ runTurnInto(key, label) }, 1600L)
+                webView?.postDelayed({ runTurnInto(key, label) }, 1700L)
             }
         }
         cell.addView(
@@ -798,6 +793,43 @@ class BrowserActivity : Activity() {
             )
         }, 40)
         down.recycle()
+    }
+
+    private fun replayBlockTap() {
+        val view = webView ?: return
+        view.evaluateJavascript(
+            "(function(){try{return (window.__nliteBlockTapPoint?" +
+                "window.__nliteBlockTapPoint():'NOFUNC')}catch(e){return 'ERR:'+e}})()",
+        ) { r ->
+            writeBrowserLog("editor toolbar [turninto] tapPoint -> $r")
+            val m = Regex("PT:(\\d+)x(\\d+)x(\\d+)").find(r ?: "")
+            if (m != null) {
+                val cx = m.groupValues[1].toFloat()
+                val cy = m.groupValues[2].toFloat()
+                val iw = m.groupValues[3].toFloat()
+                val scale = if (iw > 0f) view.width / iw else 1f
+                dispatchTap(view, cx * scale, cy * scale, scale)
+            } else {
+                // 拿不到目标块位置时退回历史触摸坐标
+                replayWebTap()
+            }
+        }
+    }
+
+    private fun dispatchTap(view: WebView, x: Float, y: Float, scale: Float) {
+        val now = android.os.SystemClock.uptimeMillis()
+        val down = MotionEvent.obtain(now, now, MotionEvent.ACTION_DOWN, x, y, 0)
+        val up = MotionEvent.obtain(now, now + 40, MotionEvent.ACTION_UP, x, y, 0)
+        view.dispatchTouchEvent(down)
+        view.postDelayed({
+            view.dispatchTouchEvent(up)
+            up.recycle()
+        }, 40)
+        down.recycle()
+        writeBrowserLog(
+            "editor toolbar [turninto] tapAt " + x.toInt() + "," + y.toInt() +
+                " scale=" + String.format(Locale.US, "%.2f", scale),
+        )
     }
 
     private fun logBarState() {
@@ -1615,6 +1647,24 @@ class BrowserActivity : Activity() {
       return b.width > 0 && b.height > 0;
     });
   }
+  window.__nliteBlockTapPoint = function() {
+    try {
+      var el = window.__nliteLastEditable;
+      if (!el || !document.contains(el)) {
+        var eds = document.querySelectorAll('[contenteditable="true"]');
+        el = null;
+        for (var i = 0; i < eds.length; i++) { if (eds[i].offsetParent) { el = eds[i]; break; } }
+      }
+      if (!el) return 'NO_TARGET';
+      window.__nliteLastEditable = el;
+      try { el.scrollIntoView({ block: 'center', inline: 'nearest' }); } catch (e) { try { el.scrollIntoView(); } catch (e2) {} }
+      var r = el.getBoundingClientRect();
+      var cssX = r.left + Math.min(r.width / 2, 120);
+      var cssY = r.top + r.height / 2;
+      var iw = window.innerWidth || document.documentElement.clientWidth || 0;
+      return 'PT:' + Math.round(cssX) + 'x' + Math.round(cssY) + 'x' + Math.round(iw);
+    } catch (e) { return 'ERR:' + e; }
+  };
   window.__nliteBarState = function() {
     try { return !!document.querySelector('[style*="c-keyActBarBac"]'); } catch (e) { return 'ERR'; }
   };
