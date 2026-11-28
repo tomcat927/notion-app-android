@@ -482,33 +482,47 @@ class BrowserActivity : Activity() {
             setPadding(dp(4), 0, dp(4), 0)
         }
         bar.addView(
-            createEditorButton("↶", "撤回") { sendCtrlKey(KeyEvent.KEYCODE_Z) },
+            createEditorButton("↶", "撤回") { exitTurnIntoThen(false) { sendCtrlKey(KeyEvent.KEYCODE_Z) } },
             editorButtonParams(),
         )
         bar.addView(
-            createEditorButton("↷", "前进") { sendCtrlKey(KeyEvent.KEYCODE_Y) },
+            createEditorButton("↷", "前进") { exitTurnIntoThen(false) { sendCtrlKey(KeyEvent.KEYCODE_Y) } },
             editorButtonParams(),
         )
         bar.addView(
-            createEditorButton("图片", "上传图片") { runInsertImage() },
+            createEditorButton("图片", "上传图片") { exitTurnIntoThen(false) { runInsertImage() } },
             editorButtonParams(),
         )
-        turnIntoButton = createEditorButton("转换", "转换成") { toggleTurnIntoPanel() }
+        turnIntoButton = createEditorButton("转换", "转换成") {
+            // 互斥：打开转换时收起 Aa 第二排
+            editorFormatRow.visibility = View.GONE
+            toggleTurnIntoPanel()
+        }
         bar.addView(turnIntoButton, editorButtonParams())
         bar.addView(
-            createEditorButton("颜色", "颜色") { runWebAction("color", "color") },
+            createEditorButton("颜色", "颜色") {
+                // 颜色需要网页动作栏：先退出转换并恢复编辑态
+                exitTurnIntoThen(true) { runWebAction("color", "color") }
+            },
             editorButtonParams(),
         )
-        // Aa：展开/收起第二排字体格式（复刻官方 Aa 面板）。
+        // Aa：展开/收起第二排字体格式（复刻官方 Aa 面板）；与转换互斥。
         bar.addView(
             createEditorButton("Aa", "字体格式") {
-                editorFormatRow.visibility =
-                    if (editorFormatRow.visibility == View.VISIBLE) View.GONE else View.VISIBLE
+                if (turnIntoOpen) {
+                    closeTurnInto(reshowIme = false)
+                    webView?.postDelayed({ replayBlockTap() }, 250L)
+                    webView?.postDelayed({ toggleAaRow() }, 800L)
+                } else {
+                    toggleAaRow()
+                }
             },
             editorButtonParams(),
         )
         bar.addView(
-            createEditorButton("更多", "更多") { runWebAction("more", "more") },
+            createEditorButton("更多", "更多") {
+                exitTurnIntoThen(true) { runWebAction("more", "more") }
+            },
             editorButtonParams(),
         )
         bar.addView(
@@ -693,6 +707,24 @@ class BrowserActivity : Activity() {
 
     private fun toggleTurnIntoPanel() {
         if (turnIntoOpen) closeTurnInto(reshowIme = true) else openTurnInto()
+    }
+
+    /** 若转换面板开着，先退出并恢复编辑态（让网页动作栏回来）再执行 then；保证同一时刻只一个功能生效。 */
+    private fun exitTurnIntoThen(needActionBar: Boolean, then: () -> Unit) {
+        editorFormatRow.visibility = View.GONE
+        if (!turnIntoOpen) {
+            then()
+            return
+        }
+        closeTurnInto(reshowIme = false)
+        webView?.postDelayed({ replayBlockTap() }, 250L)
+        val delay = if (needActionBar) 1750L else 800L
+        webView?.postDelayed({ then() }, delay)
+    }
+
+    private fun toggleAaRow() {
+        editorFormatRow.visibility =
+            if (editorFormatRow.visibility == View.VISIBLE) View.GONE else View.VISIBLE
     }
 
     /** 打开：收起输入法，面板占据键盘位置，转换按钮变暗表示激活。 */
