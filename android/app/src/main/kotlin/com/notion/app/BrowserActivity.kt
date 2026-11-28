@@ -663,15 +663,17 @@ class BrowserActivity : Activity() {
             isClickable = true
             setPadding(dp(12), 0, dp(6), 0)
             setOnClickListener {
-                // 方案 C：九宫格作为官方外观展示；当前 Notion 移动网页无法在“键盘收起”状态下驱动真实转换，
-                // 因此点某项只收起面板、恢复键盘，并提示，绝不修改正文（已移除会插入 "/" 的斜杠回退）。
-                closeTurnInto(reshowIme = true)
-                Toast.makeText(
-                    this@BrowserActivity,
-                    "九宫格暂为展示；转换请用键盘操作",
-                    Toast.LENGTH_SHORT,
-                ).show()
-                writeBrowserLog("editor toolbar [turninto:$key] selected (display-only, no change)")
+                // 关面板 -> 回放一次真实触摸重新进入 Notion 编辑态（动作栏只认真实触摸）-> 驱动转换。
+                // 普通正文块可用；公式块等无动作栏的类型会 open-fail（只提示，不改正文）。
+                closeTurnInto(reshowIme = false)
+                if (hasLastWebTouch) {
+                    webView?.postDelayed({ replayWebTap() }, 150L)
+                } else {
+                    webView?.postDelayed({ refocusEditable() }, 150L)
+                    webView?.postDelayed({ showImeAndLog() }, 450L)
+                }
+                webView?.postDelayed({ logBarState() }, 1100L)
+                webView?.postDelayed({ runTurnInto(key, label) }, 1600L)
             }
         }
         cell.addView(
@@ -741,6 +743,14 @@ class BrowserActivity : Activity() {
         view.postDelayed({
             view.evaluateJavascript("(window.__nliteLastTurnResult||'pending')") { r ->
                 writeBrowserLog("editor toolbar [turninto:$key] result -> $r")
+                if (r != null && r.contains("open-fail")) {
+                    // 公式块等没有键盘动作栏的块类型：提示即可，绝不改正文。
+                    Toast.makeText(
+                        this,
+                        "该块类型没有转换菜单（如公式块）",
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                }
                 if (r != null && !r.contains("pending")) {
                     // 选中完成（或打开失败）后把键盘恢复到可编辑状态。
                     (getSystemService(INPUT_METHOD_SERVICE) as? InputMethodManager)
