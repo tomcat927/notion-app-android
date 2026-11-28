@@ -659,10 +659,11 @@ class BrowserActivity : Activity() {
             isClickable = true
             setPadding(dp(12), 0, dp(6), 0)
             setOnClickListener {
-                // 先收起面板并恢复输入法：Notion 的网页动作栏只有在键盘弹出/编辑态时才存在，
-                // 键盘收起时它会从 DOM 移除，导致无法点它的「转换」。所以先恢复键盘再驱动。
-                closeTurnInto(reshowIme = true, imeDelayMs = 80L)
-                webView?.postDelayed({ runTurnInto(key, label) }, 550L)
+                // 先收起面板但不弹键盘；随后用 JS 把焦点/选区还给编辑块（Notion 动作栏会随编辑态重建），
+                // 再驱动它的「转换」菜单。若动作栏仍不出现，runTurnInto 会兜底弹键盘。
+                closeTurnInto(reshowIme = false)
+                webView?.postDelayed({ refocusEditable() }, 250L)
+                webView?.postDelayed({ runTurnInto(key, label) }, 750L)
             }
         }
         cell.addView(
@@ -692,6 +693,11 @@ class BrowserActivity : Activity() {
     /** 打开：收起输入法，面板占据键盘位置，转换按钮变暗表示激活。 */
     private fun openTurnInto() {
         turnIntoOpen = true
+        // 打开面板前先让网页记住当前编辑块（此时键盘/编辑态还在）。
+        webView?.evaluateJavascript(
+            "(function(){try{return (window.__nliteRememberEditable?" +
+                "window.__nliteRememberEditable():'NOFUNC')}catch(e){return 'ERR:'+e}})()",
+        ) { r -> writeBrowserLog("editor toolbar [turninto] remember -> $r") }
         turnIntoPanel.visibility = View.VISIBLE
         turnIntoButton.alpha = 0.35f
         editorToolbar.visibility = View.VISIBLE
@@ -727,8 +733,20 @@ class BrowserActivity : Activity() {
         view.postDelayed({
             view.evaluateJavascript("(window.__nliteLastTurnResult||'pending')") { r ->
                 writeBrowserLog("editor toolbar [turninto:$key] result -> $r")
+                if (r != null && !r.contains("pending")) {
+                    // 选中完成（或打开失败）后把键盘恢复到可编辑状态。
+                    (getSystemService(INPUT_METHOD_SERVICE) as? InputMethodManager)
+                        ?.showSoftInput(view, 0)
+                }
             }
         }, 4000)
+    }
+
+    private fun refocusEditable() {
+        webView?.evaluateJavascript(
+            "(function(){try{return (window.__nliteRefocus?window.__nliteRefocus():'NOFUNC')" +
+                "}catch(e){return 'ERR:'+e}})()",
+        ) { r -> writeBrowserLog("editor toolbar [turninto] refocus -> $r") }
     }
 
     private fun sendCtrlKey(keyCode: Int, shift: Boolean = false) {
@@ -1392,6 +1410,35 @@ class BrowserActivity : Activity() {
       }
       var t = window.__nliteLastEditable;
       return t ? (t.tagName + ':' + (t.getAttribute('data-block-id') || 'no-block')) : 'NONE';
+    } catch (e) { return 'ERR:' + e; }
+  };
+  // 重新把焦点/选区还给编辑块：Notion 的键盘动作栏(含转换)是随编辑态渲染的，
+  // 收起键盘后它会消失；refocus 后有机会重建，返回是否已出现动作栏。
+  window.__nliteRefocus = function() {
+    try {
+      var el = window.__nliteLastEditable;
+      if (!el || !document.contains(el)) {
+        var eds = document.querySelectorAll('[contenteditable="true"]');
+        el = null;
+        for (var i = 0; i < eds.length; i++) {
+          if (eds[i].offsetParent) { el = eds[i]; break; }
+        }
+      }
+      if (el) {
+        window.__nliteLastEditable = el;
+        try { el.focus(); } catch (e) {}
+        try {
+          var sel = window.getSelection();
+          var r = document.createRange();
+          r.selectNodeContents(el);
+          r.collapse(false);
+          sel.removeAllRanges();
+          sel.addRange(r);
+        } catch (e2) {}
+      }
+      var bar = document.querySelector('[style*="c-keyActBarBac"]');
+      return (el ? el.tagName : 'NONE') + '|bar=' + (!!bar) +
+        '|active=' + (document.activeElement ? document.activeElement.tagName : 'null');
     } catch (e) { return 'ERR:' + e; }
   };
   window.__nlitePasteImage = function(dataUrl) {
