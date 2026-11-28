@@ -4,6 +4,6 @@
     android:height="24dp"
     android:viewportWidth="20"
     android:viewportHeight="20">
-  <path android:fillColor="#91918E" android:pathData="M8 13.25a.75.75 0 0 1 .75-.75h8a.75.75 0 0 1 0 1.5h-8a.75.75 0 0 1-.75-.75ZM8 6.75A.75.75 0 0 1 8.75 6h8a.75.75 0 0 1 0 1.5h-8A.75.75 0 0 1 8 6.75Z"/>
-  <path android:fillColor="#91918E" android:pathData="M4.5 8.5a1.75 1.75 0 1 0 0-3.5 1.75 1.75 0 0 0 0 3.5ZM4.5 15a1.75 1.75 0 1 0 0-3.5 1.75 1.75 0 0 0 0 3.5Z"/>
+  <path android:fillColor="#91918E" android:pathData="M 8 13.25 a .75 .75 0 0 1 .75 -.75 h 8 a .75 .75 0 0 1 0 1.5 h -8 a .75 .75 0 0 1 -.75 -.75 Z M 8 6.75 A .75 .75 0 0 1 8.75 6 h 8 a .75 .75 0 0 1 0 1.5 h -8 A .75 .75 0 0 1 8 6.75 Z"/>
+  <path android:fillColor="#91918E" android:pathData="M 4.5 8.5 a 1.75 1.75 0 1 0 0 -3.5 a 1.75 1.75 0 0 0 0 3.5 Z M 4.5 15 a 1.75 1.75 0 1 0 0 -3.5 a 1.75 1.75 0 0 0 0 3.5 Z"/>
 </vector>
