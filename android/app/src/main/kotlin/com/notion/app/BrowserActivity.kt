@@ -468,7 +468,7 @@ class BrowserActivity : Activity() {
         )
         return HorizontalScrollView(this).apply {
             isFillViewport = false
-            horizontalScrollBarEnabled = false
+            isHorizontalScrollBarEnabled = false
             setBackgroundColor(0xFFFFFFFF.toInt())
             visibility = View.GONE
             addView(
