@@ -438,23 +438,23 @@ class BrowserActivity : Activity() {
             visibility = View.GONE
         }
         bar.addView(
-            createEditorButton("↶", "撤销") { runEditorCommand("undo", "document.execCommand('undo')") },
+            createEditorButton("＋", "新增块") { runWebAction("add", "add") },
             editorButtonParams(),
         )
         bar.addView(
-            createEditorButton("↷", "重做") { runEditorCommand("redo", "document.execCommand('redo')") },
+            createEditorButton("转换", "转换成") { runWebAction("turninto", "turninto") },
             editorButtonParams(),
         )
         bar.addView(
-            createEditorButton("B", "加粗") { toggleInlineCommand("bold", it) },
+            createEditorButton("@", "提及") { runWebAction("mention", "mention") },
             editorButtonParams(),
         )
         bar.addView(
-            createEditorButton("I", "斜体") { toggleInlineCommand("italic", it) },
+            createEditorButton("评论", "comment") { runWebAction("comment", "comment") },
             editorButtonParams(),
         )
         bar.addView(
-            createEditorButton("U", "下划线") { toggleInlineCommand("underline", it) },
+            createEditorButton("图片", "image") { runWebAction("image", "image") },
             editorButtonParams(),
         )
         bar.addView(
@@ -483,28 +483,13 @@ class BrowserActivity : Activity() {
         }
     }
 
-    private fun runEditorCommand(label: String, js: String) {
+    private fun runWebAction(action: String, label: String) {
         val view = webView ?: return
         view.evaluateJavascript(
-            "(function(){try{return String($js)}catch(e){return 'ERR:'+e}})()",
+            "(function(){try{return (window.__nliteClickAction?window.__nliteClickAction('" + action +
+                "'):'NOFUNC')}catch(e){return 'ERR:'+e}})()",
         ) { result ->
             writeBrowserLog("editor toolbar [$label] -> $result")
-        }
-    }
-
-    private fun toggleInlineCommand(name: String, button: TextView) {
-        val view = webView ?: return
-        view.evaluateJavascript(
-            "(function(){try{return String(document.execCommand('$name'))}catch(e){return 'ERR:'+e}})()",
-        ) { result ->
-            writeBrowserLog("editor toolbar [$name] exec -> $result")
-        }
-        view.evaluateJavascript(
-            "(function(){try{return String(document.queryCommandState('$name'))}catch(e){return 'false'}})()",
-        ) { state ->
-            val active = state?.contains("true") == true
-            button.setTextColor(if (active) 0xFF2563EB.toInt() else 0xFF37352F.toInt())
-            writeBrowserLog("editor toolbar [$name] state -> $state")
         }
     }
 
@@ -595,6 +580,7 @@ class BrowserActivity : Activity() {
 
         titleView.text = view.title?.takeIf { it.isNotBlank() } ?: title
         view.evaluateJavascript(HIDE_NOTION_FLOATERS_SCRIPT, null)
+        view.evaluateJavascript(WEB_ACTION_BAR_SCRIPT, null)
         view.evaluateJavascript(INSTALL_OUTLINE_SCRIPT, null)
         view.evaluateJavascript(HIGHLIGHT_STYLE_SCRIPT, null)
         // 页面加载性能瀑布采集（5s/15s/30s 多次采样，结果经 console 回写原生日志）。
@@ -971,6 +957,52 @@ class BrowserActivity : Activity() {
         /** 后台创建失败时携带的错误文案，命中后切换为错误提示态。 */
         const val EXTRA_CREATE_ERROR = "createError"
         private const val FILE_CHOOSER_REQUEST_CODE = 9031
+
+        /**
+         * 隐藏 Notion 移动网页自带的「键盘动作栏」(容器背景 --c-keyActBarBac)，
+         * 并提供 __nliteClickAction(name)：在隐藏但仍可点的网页动作栏里点击对应按钮，
+         * 由原生工具栏代理「新增/转换成/提及/评论/图片」，避免功能丢失。
+         */
+        private const val WEB_ACTION_BAR_SCRIPT = """
+(() => {
+  try {
+    var sid = 'notion-keyactionbar-hide-style';
+    var st = document.getElementById(sid);
+    if (!st) { st = document.createElement('style'); st.id = sid; document.head.appendChild(st); }
+    st.textContent = '[style*="c-keyActBarBac"]{display:none !important;}';
+  } catch (e) {}
+
+  function findBar() {
+    var bg = document.querySelector('[style*="c-keyActBarBac"]');
+    if (!bg) return null;
+    return bg.closest('[role="dialog"]') || bg;
+  }
+  function label(el) {
+    return (el.getAttribute('aria-label') || el.getAttribute('title') || el.innerText || '').trim();
+  }
+  window.__nliteClickAction = function(name) {
+    var bar = findBar();
+    if (!bar) return 'NO_BAR';
+    var btns = Array.prototype.slice.call(bar.querySelectorAll('[role="button"],button'));
+    var info = btns.map(function(b, i){ return i + ':' + (label(b) || b.className || b.tagName); }).join(' | ');
+    function clickBy(pred) {
+      for (var i = 0; i < btns.length; i++) {
+        if (pred(btns[i], i)) { btns[i].click(); return 'OK:' + i + ':' + label(btns[i]); }
+      }
+      return null;
+    }
+    var r = null;
+    if (name === 'add') r = clickBy(function(b, i){ return i === 0; });
+    else if (name === 'turninto') r = clickBy(function(b){ return /turn into|转换成|convert/i.test(label(b)); });
+    else if (name === 'mention') r = clickBy(function(b){ return /mention|提及|@/.test(label(b)); });
+    else if (name === 'comment') r = clickBy(function(b){ return /comment|评论|回复/i.test(label(b)); });
+    else if (name === 'image') r = clickBy(function(b){ return /image|图片|photo|media|上传/i.test(label(b)); });
+    if (!r) return 'NOT_FOUND btns=' + info;
+    return r;
+  };
+  return 'READY';
+})();
+"""
 
         private const val HIDE_NOTION_FLOATERS_SCRIPT = """
 (() => {
