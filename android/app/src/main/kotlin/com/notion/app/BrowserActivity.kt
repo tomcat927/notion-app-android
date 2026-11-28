@@ -205,22 +205,40 @@ class BrowserActivity : Activity() {
         BrowserWebViewHolder.cancelIdleRelease()
         if (requestCode == FILE_CHOOSER_REQUEST_CODE) {
             val isOk = resultCode == RESULT_OK
-            val result = if (isOk) {
+            val parsed = if (isOk) {
                 WebChromeClient.FileChooserParams.parseResult(resultCode, data)
             } else {
                 null
             }
-            val dataUri = data?.data
-            val clipCount = data?.clipData?.itemCount ?: 0
+            val clipData = data?.clipData
+            val clipCount = clipData?.itemCount ?: 0
+            val clipUri0 = if (clipCount > 0) clipData?.getItemAt(0)?.uri else null
+            // 部分机型/WebView 的 FileChooserParams.parseResult 只认 intent.getData()，
+            // 当系统 PhotoPicker 以 ClipData 回传（getData() 为 null，多选场景常见）时会返回 null，
+            // 导致 WebView 把有效选择当作“用户取消”。这里补 ClipData 兜底解析。
+            val result = if (parsed != null && parsed.isNotEmpty()) {
+                parsed
+            } else {
+                val manual = mutableListOf<Uri>()
+                if (clipData != null) {
+                    for (i in 0 until clipData.itemCount) {
+                        clipData.getItemAt(i)?.uri?.let { manual.add(it) }
+                    }
+                }
+                data?.data?.let { manual.add(it) }
+                manual.toTypedArray().takeIf { it.isNotEmpty() }
+            }
             writeBrowserLog(
                 "file chooser result: resultCode=" + resultCode +
                     "(" + (if (isOk) "RESULT_OK" else "RESULT_CANCELED/other") + ")" +
                     " dataNull=" + (data == null) +
-                    " dataUri=" + dataUri +
+                    " dataUri=" + data?.data +
                     " clipCount=" + clipCount +
+                    " clipUri0=" + clipUri0 +
                     " callbackNull=" + (fileChooserCallback == null) +
-                    " parsedCount=" + (result?.size ?: -1) +
-                    " parsedUris=" + (result?.take(3)?.joinToString(",") ?: ""),
+                    " parseResultCount=" + (parsed?.size ?: -1) +
+                    " finalCount=" + (result?.size ?: -1) +
+                    " finalUris=" + (result?.take(3)?.joinToString(",") ?: ""),
             )
             val callback = fileChooserCallback
             fileChooserCallback = null
