@@ -97,5 +97,11 @@ lib/
 
 > 说明：页面列表通过 **Notion Integration Token + REST API** 获取；点击页面详情时使用内嵌 Android WebView 加载 Notion 网页编辑器。Integration Token 不是网页登录凭据，首次在 WebView 中访问页面时仍需要完成 Notion 网页登录。
 
+## 文档
+
+- **回归验证手册**：`docs/regression-checklist.md` —— 编辑工具栏功能回归、转换/公式块坑、设备自动化坑、性能基线复测步骤。
+- 性能排查：`docs/perf-analysis/`（`HANDOFF.md`、冷/热 × 代理 A/B、返回栈 bug 等）。
+- 需求 / 设计：`docs/REQUIREMENTS.md`、`docs/DESIGN.md`。
+
 ## License
 MIT

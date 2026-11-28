@@ -387,9 +387,10 @@ internal object BrowserWebViewHolder {
         // 实验下发（属 notion.com 后缀，默认走代理反而更慢）
         "exp.notion.com",
         // Notion AI 面板 iframe：日志实测 `aif-production.html` 传输 0 字节却卡
-        // 154s / 169s / 292s（docs 日志页 perf 采样）。本 App 明确移除 AI
-        // （见 docs/REQUIREMENTS.md），拦掉可消除这段纯等待。
-        "aif.notion.so",
+        // 154s / 169s / 292s（docs 日志页 perf 采样）；2026-11-29 又在
+        // `aif.notion.com` 实测 30207ms。用 `aif.notion` 同时覆盖 .so/.com。
+        // 本 App 明确移除 AI（见 docs/REQUIREMENTS.md），拦掉可消除纯等待。
+        "aif.notion",
         // 第三方：错误上报 / 营销与站内消息 / 客服消息（实测各 0.5–1.4s）
         "ingest.sentry.io",
         "customer.io",
