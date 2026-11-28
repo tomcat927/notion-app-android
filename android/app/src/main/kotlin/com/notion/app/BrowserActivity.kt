@@ -20,6 +20,7 @@ import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.inputmethod.InputMethodManager
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
@@ -51,6 +52,9 @@ class BrowserActivity : Activity() {
     private lateinit var turnIntoPanel: LinearLayout
     private lateinit var turnIntoButton: TextView
     private var turnIntoOpen: Boolean = false
+    private var lastWebTouchX: Float = 0f
+    private var lastWebTouchY: Float = 0f
+    private var hasLastWebTouch: Boolean = false
     private var loadingPageId: String = ""
     private var isPageLoadPending: Boolean = false
     private var fileChooserCallback: ValueCallback<Array<Uri>>? = null
@@ -659,12 +663,17 @@ class BrowserActivity : Activity() {
             isClickable = true
             setPadding(dp(12), 0, dp(6), 0)
             setOnClickListener {
-                // 关面板 -> JS 重新聚焦编辑块 -> 真正弹出输入法（动作栏需要键盘态）-> 驱动转换。
-                // 若动作栏仍不出现，JS 会回退到「/」斜杠菜单。
+                // 关面板 -> 回放一次真实触摸重新进入 Notion 编辑态（动作栏只认真实触摸）
+                // -> 再驱动「转换」。没有记录到触摸时退回 refocus+弹键盘。
                 closeTurnInto(reshowIme = false)
-                webView?.postDelayed({ refocusEditable() }, 200L)
-                webView?.postDelayed({ showImeAndLog() }, 500L)
-                webView?.postDelayed({ runTurnInto(key, label) }, 1200L)
+                if (hasLastWebTouch) {
+                    webView?.postDelayed({ replayWebTap() }, 150L)
+                } else {
+                    webView?.postDelayed({ refocusEditable() }, 150L)
+                    webView?.postDelayed({ showImeAndLog() }, 450L)
+                }
+                webView?.postDelayed({ logBarState() }, 1100L)
+                webView?.postDelayed({ runTurnInto(key, label) }, 1600L)
             }
         }
         cell.addView(
@@ -741,6 +750,53 @@ class BrowserActivity : Activity() {
                 }
             }
         }, 12000)
+    }
+
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        // 记录落在 WebView 内的真实触摸坐标：Notion 的动作栏只认「真实触摸进入的编辑态」，
+        // 转换选类型时用这个坐标回放一次点击，重新进入编辑态（见 replayWebTap）。
+        if (ev.actionMasked == MotionEvent.ACTION_DOWN) {
+            val wv = webView
+            if (wv != null) {
+                val loc = IntArray(2)
+                wv.getLocationOnScreen(loc)
+                val x = ev.rawX
+                val y = ev.rawY
+                if (x >= loc[0] && x <= loc[0] + wv.width && y >= loc[1] && y <= loc[1] + wv.height) {
+                    lastWebTouchX = x - loc[0]
+                    lastWebTouchY = y - loc[1]
+                    hasLastWebTouch = true
+                }
+            }
+        }
+        return super.dispatchTouchEvent(ev)
+    }
+
+    private fun replayWebTap() {
+        val wv = webView ?: return
+        if (!hasLastWebTouch) {
+            writeBrowserLog("editor toolbar [turninto] replayTap skipped (no touch)")
+            return
+        }
+        val now = android.os.SystemClock.uptimeMillis()
+        val down = MotionEvent.obtain(now, now, MotionEvent.ACTION_DOWN, lastWebTouchX, lastWebTouchY, 0)
+        val up = MotionEvent.obtain(now, now + 40, MotionEvent.ACTION_UP, lastWebTouchX, lastWebTouchY, 0)
+        wv.dispatchTouchEvent(down)
+        wv.postDelayed({
+            wv.dispatchTouchEvent(up)
+            up.recycle()
+            writeBrowserLog(
+                "editor toolbar [turninto] replayTap at " + lastWebTouchX.toInt() + "," + lastWebTouchY.toInt(),
+            )
+        }, 40)
+        down.recycle()
+    }
+
+    private fun logBarState() {
+        webView?.evaluateJavascript(
+            "(function(){try{return (window.__nliteBarState?String(window.__nliteBarState()):'NOFUNC')" +
+                "}catch(e){return 'ERR:'+e}})()",
+        ) { r -> writeBrowserLog("editor toolbar [turninto] barState=$r") }
     }
 
     private fun refocusEditable() {
