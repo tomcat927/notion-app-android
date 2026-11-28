@@ -63,17 +63,31 @@ GET /v1/blocks/{page_id}/children?page_size=100
   测完用 `API-delete-a-block` 删掉，别留垃圾。
 
 ### 3.2 正确操作与预期
+0. **每次测试用 Notion API 新建一个 paragraph**（不要复用旧块/公式块），并在 App 里用
+   `am start ... --es blockId <block_id>` 直接定位到它（长文档不必手滑）。
 1. 点普通段落 → 键盘/原生栏出现；
 2. 点「转换」→ 键盘收起、九宫格占据键盘位置、`转换` 变灰；
 3. 点「标题 1」等类型 →
-   - 日志：`[turninto] replayTap at x,y` → `[turninto] barState="true"` → `[turninto:h1] result -> "clicked:标题 1"`
+   - 日志：`[turninto] tapPoint -> "PT:<cssX>x<cssY>x<innerWidth>"` → `tapAt ... scale=...`
+     → `barState="true"` → `[turninto:h1] result -> "clicked:标题 1"`
    - 界面：该块**真的**变成对应块类型，键盘自动回来。
+4. **公式块(equation) 等无动作栏的块**：日志 `barState="false"` → `result -> "open-fail:NO_BAR"`，
+   只弹 Toast「该块类型没有转换菜单」，**不修改正文**（已用 API 复核块类型不变）。
 
-### 3.3 原理与禁区
-- Notion 移动网页的动作栏**只存在于"真实触摸进入的编辑态"**；隐藏键盘即销毁，JS `focus()`/程序化 `showSoftInput`/`execCommand` 都重建不出来。
-- 现实现：记录落在 WebView 内的真实触摸坐标（`dispatchTouchEvent`），选类型时**回放一次 ACTION_DOWN/UP** 重新进入编辑态，再点网页「转换」。
-- **禁止**用 `document.execCommand('insertText','/')` 做斜杠菜单：**Notion 移动网页没有斜杠菜单**，只会把 `/` 写进正文（已踩）。
-- 无动作栏的块（公式块等）：只会 Toast「该块类型没有转换菜单」，**不得修改正文**。
+### 3.3 原理与实现要点（最终版）
+- Notion 移动网页的动作栏**只存在于"真实触摸进入的编辑态"**；隐藏键盘即销毁，
+  JS `focus()`/程序化 `showSoftInput` 都重建不出来。
+- 最终实现：
+  1. `dispatchTouchEvent` 记录用户在 WebView 内的触摸（备用）；
+  2. 选类型时先关面板，调 JS `__nliteBlockTapPoint()`：对记住的编辑块 `scrollIntoView({block:'center'})`
+     后返回其 **实时 rect 中心**（CSS px + `innerWidth`）；
+  3. Kotlin 用 **`webView.width / innerWidth`** 换算成物理坐标，`dispatchTouchEvent` 注入一次
+     ACTION_DOWN/UP，重新进入编辑态（动作栏出现）；
+  4. `runTurnInto` 打开网页「转换」菜单并按别名文字点选目标类型。
+- ⚠️ **踩过的坑：不要用"历史屏幕坐标"回放**。收起面板/键盘会改变滚动位置，历史坐标会打到相邻块
+  （实测把下面空块变成了 H1，目标块没动）。必须 `scrollIntoView` 后取实时 rect。
+- **禁止**用 `execCommand('insertText','/')` 做斜杠菜单：**Notion 移动网页没有斜杠菜单**
+  （普通段落/空段落都实测过，只会把 `/` 或 `、` 写进正文）。
 
 ## 4. 设备自动化坑（一加特有）
 
