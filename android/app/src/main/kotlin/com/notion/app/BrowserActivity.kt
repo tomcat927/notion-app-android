@@ -663,17 +663,15 @@ class BrowserActivity : Activity() {
             isClickable = true
             setPadding(dp(12), 0, dp(6), 0)
             setOnClickListener {
-                // 关面板 -> 回放一次真实触摸重新进入 Notion 编辑态（动作栏只认真实触摸）
-                // -> 再驱动「转换」。没有记录到触摸时退回 refocus+弹键盘。
-                closeTurnInto(reshowIme = false)
-                if (hasLastWebTouch) {
-                    webView?.postDelayed({ replayWebTap() }, 150L)
-                } else {
-                    webView?.postDelayed({ refocusEditable() }, 150L)
-                    webView?.postDelayed({ showImeAndLog() }, 450L)
-                }
-                webView?.postDelayed({ logBarState() }, 1100L)
-                webView?.postDelayed({ runTurnInto(key, label) }, 1600L)
+                // 方案 C：九宫格作为官方外观展示；当前 Notion 移动网页无法在“键盘收起”状态下驱动真实转换，
+                // 因此点某项只收起面板、恢复键盘，并提示，绝不修改正文（已移除会插入 "/" 的斜杠回退）。
+                closeTurnInto(reshowIme = true)
+                Toast.makeText(
+                    this@BrowserActivity,
+                    "九宫格暂为展示；转换请用键盘操作",
+                    Toast.LENGTH_SHORT,
+                ).show()
+                writeBrowserLog("editor toolbar [turninto:$key] selected (display-only, no change)")
             }
         }
         cell.addView(
@@ -1611,6 +1609,8 @@ class BrowserActivity : Activity() {
     try { return !!document.querySelector('[style*="c-keyActBarBac"]'); } catch (e) { return 'ERR'; }
   };
   window.__nliteSlashTurnInto = function(key) {
+    // 已停用：Notion 移动网页没有斜杠菜单，execCommand('/') 只会污染正文。
+    return 'DISABLED';
     try {
       var aliases = (TURN_ALIASES[key] || [key]).map(nnorm);
       var el = window.__nliteLastEditable;
@@ -1745,12 +1745,8 @@ class BrowserActivity : Activity() {
       if (String(opened).indexOf('OK') === 0) { startPick(); return; }
       openAttempts++;
       if (openAttempts >= 40) {
-        // 动作栏始终没出现：改走「/」斜杠菜单（不依赖动作栏）。
-        try {
-          window.__nliteSlashTurnInto(key);
-        } catch (e) {
-          window.__nliteLastTurnResult = 'open-fail:' + opened;
-        }
+        // 动作栏没出现：此处不再回退斜杠菜单（移动网页无斜杠菜单，且会污染正文）。
+        window.__nliteLastTurnResult = 'open-fail:' + opened;
         return;
       }
       setTimeout(tryOpen, 150);
