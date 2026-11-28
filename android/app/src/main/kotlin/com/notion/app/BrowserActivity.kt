@@ -659,8 +659,10 @@ class BrowserActivity : Activity() {
             isClickable = true
             setPadding(dp(10), 0, dp(6), 0)
             setOnClickListener {
-                runTurnInto(key, label)
-                closeTurnInto(reshowIme = true, imeDelayMs = 1700L)
+                // 先收起面板并恢复输入法：Notion 的网页动作栏只有在键盘弹出/编辑态时才存在，
+                // 键盘收起时它会从 DOM 移除，导致无法点它的「转换」。所以先恢复键盘再驱动。
+                closeTurnInto(reshowIme = true, imeDelayMs = 80L)
+                webView?.postDelayed({ runTurnInto(key, label) }, 550L)
             }
         }
         cell.addView(
@@ -726,7 +728,7 @@ class BrowserActivity : Activity() {
             view.evaluateJavascript("(window.__nliteLastTurnResult||'pending')") { r ->
                 writeBrowserLog("editor toolbar [turninto:$key] result -> $r")
             }
-        }, 1800)
+        }, 4000)
     }
 
     private fun sendCtrlKey(keyCode: Int, shift: Boolean = false) {
@@ -1484,14 +1486,11 @@ class BrowserActivity : Activity() {
   }
   window.__nliteTurnInto = function(key) {
     window.__nliteLastTurnResult = 'pending';
-    var opened = (window.__nliteClickAction ? window.__nliteClickAction('turninto') : 'NOBAR');
-    if (String(opened).indexOf('OK') !== 0) {
-      window.__nliteLastTurnResult = 'open-fail:' + opened;
-      return opened;
-    }
     var aliases = (TURN_ALIASES[key] || [key]).map(nnorm);
     var tries = 0;
-    var timer = setInterval(function() {
+    var timer = null;
+    function startPick() {
+    timer = setInterval(function() {
       tries++;
       var roots = visibleMenuRoots();
       var scopeEls = [];
@@ -1547,6 +1546,19 @@ class BrowserActivity : Activity() {
         window.__nliteLastTurnResult = 'miss:' + labels.slice(0, 40).join('|');
       }
     }, 120);
+    }
+    // 键盘刚恢复时 Notion 动作栏可能还没渲染，重试点击「转换」直到出现。
+    var openAttempts = 0;
+    (function tryOpen() {
+      var opened = (window.__nliteClickAction ? window.__nliteClickAction('turninto') : 'NOBAR');
+      if (String(opened).indexOf('OK') === 0) { startPick(); return; }
+      openAttempts++;
+      if (openAttempts >= 16) {
+        window.__nliteLastTurnResult = 'open-fail:' + opened;
+        return;
+      }
+      setTimeout(tryOpen, 120);
+    })();
     return 'FIRED';
   };
   return 'READY';
