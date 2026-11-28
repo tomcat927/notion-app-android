@@ -659,11 +659,12 @@ class BrowserActivity : Activity() {
             isClickable = true
             setPadding(dp(12), 0, dp(6), 0)
             setOnClickListener {
-                // 先收起面板但不弹键盘；随后用 JS 把焦点/选区还给编辑块（Notion 动作栏会随编辑态重建），
-                // 再驱动它的「转换」菜单。若动作栏仍不出现，runTurnInto 会兜底弹键盘。
+                // 关面板 -> JS 重新聚焦编辑块 -> 真正弹出输入法（动作栏需要键盘态）-> 驱动转换。
+                // 若动作栏仍不出现，JS 会回退到「/」斜杠菜单。
                 closeTurnInto(reshowIme = false)
-                webView?.postDelayed({ refocusEditable() }, 250L)
-                webView?.postDelayed({ runTurnInto(key, label) }, 750L)
+                webView?.postDelayed({ refocusEditable() }, 200L)
+                webView?.postDelayed({ showImeAndLog() }, 500L)
+                webView?.postDelayed({ runTurnInto(key, label) }, 900L)
             }
         }
         cell.addView(
@@ -739,7 +740,7 @@ class BrowserActivity : Activity() {
                         ?.showSoftInput(view, 0)
                 }
             }
-        }, 4000)
+        }, 6500)
     }
 
     private fun refocusEditable() {
@@ -747,6 +748,22 @@ class BrowserActivity : Activity() {
             "(function(){try{return (window.__nliteRefocus?window.__nliteRefocus():'NOFUNC')" +
                 "}catch(e){return 'ERR:'+e}})()",
         ) { r -> writeBrowserLog("editor toolbar [turninto] refocus -> $r") }
+    }
+
+    private fun showImeAndLog() {
+        val view = webView ?: return
+        view.requestFocus()
+        (getSystemService(INPUT_METHOD_SERVICE) as? InputMethodManager)
+            ?.showSoftInput(view, InputMethodManager.SHOW_IMPLICIT)
+        view.postDelayed({
+            val visible = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val insets = window.decorView.rootWindowInsets
+                insets != null && insets.isVisible(android.view.WindowInsets.Type.ime())
+            } else {
+                false
+            }
+            writeBrowserLog("editor toolbar [turninto] showIme imeVisible=$visible")
+        }, 350L)
     }
 
     private fun sendCtrlKey(keyCode: Int, shift: Boolean = false) {
@@ -1531,6 +1548,71 @@ class BrowserActivity : Activity() {
       return b.width > 0 && b.height > 0;
     });
   }
+  window.__nliteSlashTurnInto = function(key) {
+    try {
+      var aliases = (TURN_ALIASES[key] || [key]).map(nnorm);
+      var el = window.__nliteLastEditable;
+      if (!el || !document.contains(el)) {
+        var eds = document.querySelectorAll('[contenteditable="true"]');
+        el = null;
+        for (var i = 0; i < eds.length; i++) {
+          if (eds[i].offsetParent) { el = eds[i]; break; }
+        }
+      }
+      if (!el) return 'NO_EDIT';
+      window.__nliteLastEditable = el;
+      try { el.focus(); } catch (e) {}
+      var inserted = false;
+      try { inserted = document.execCommand('insertText', false, '/'); } catch (e) { inserted = false; }
+      if (!inserted) return 'EXEC_FAIL';
+      var tries = 0;
+      var timer = setInterval(function() {
+        tries++;
+        var roots = visibleMenuRoots();
+        var scopeEls = [];
+        if (roots.length) {
+          for (var r = 0; r < roots.length; r++) {
+            scopeEls = scopeEls.concat(Array.prototype.slice.call(roots[r].querySelectorAll('*')));
+          }
+        } else {
+          scopeEls = Array.prototype.slice.call(
+            document.querySelectorAll('[role="menuitem"],[role="option"],[role="button"]')
+          );
+        }
+        var labels = [];
+        var cand = [];
+        for (var i2 = 0; i2 < scopeEls.length; i2++) {
+          var e2 = scopeEls[i2];
+          var b2 = e2.getBoundingClientRect();
+          if (!b2.width || !b2.height) continue;
+          var t2 = (e2.innerText || '').replace(/\s+/g, ' ').trim();
+          if (!t2 || t2.length > 24) continue;
+          if (labels.indexOf(t2) < 0) labels.push(t2);
+          cand.push({ el: e2, n: nnorm(t2) });
+        }
+        var hit = null;
+        for (var a = 0; a < aliases.length && !hit; a++) {
+          for (var k = 0; k < cand.length; k++) { if (cand[k].n === aliases[a]) { hit = cand[k].el; break; } }
+        }
+        if (!hit) {
+          for (var a2 = 0; a2 < aliases.length && !hit; a2++) {
+            for (var k2 = 0; k2 < cand.length; k2++) { if (cand[k2].n.indexOf(aliases[a2]) >= 0) { hit = cand[k2].el; break; } }
+          }
+        }
+        if (hit) {
+          clearInterval(timer);
+          var target2 = hit.closest('[role="menuitem"],[role="option"],[role="button"],button') || hit;
+          try { target2.click(); } catch (e3) { try { hit.click(); } catch (e4) {} }
+          window.__nliteLastTurnResult = 'slash-ok:' + (hit.innerText || '').trim();
+        } else if (tries >= 12) {
+          clearInterval(timer);
+          try { document.execCommand('delete'); } catch (e5) {}
+          window.__nliteLastTurnResult = 'slash-miss:' + labels.slice(0, 40).join('|');
+        }
+      }, 120);
+      return 'SLASH_FIRED';
+    } catch (e) { return 'SLASH_ERR:' + e; }
+  };
   window.__nliteTurnInto = function(key) {
     window.__nliteLastTurnResult = 'pending';
     var aliases = (TURN_ALIASES[key] || [key]).map(nnorm);
@@ -1601,7 +1683,12 @@ class BrowserActivity : Activity() {
       if (String(opened).indexOf('OK') === 0) { startPick(); return; }
       openAttempts++;
       if (openAttempts >= 16) {
-        window.__nliteLastTurnResult = 'open-fail:' + opened;
+        // 动作栏始终没出现：改走「/」斜杠菜单（不依赖动作栏）。
+        try {
+          window.__nliteSlashTurnInto(key);
+        } catch (e) {
+          window.__nliteLastTurnResult = 'open-fail:' + opened;
+        }
         return;
       }
       setTimeout(tryOpen, 120);
