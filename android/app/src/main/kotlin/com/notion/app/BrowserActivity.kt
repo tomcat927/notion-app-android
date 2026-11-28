@@ -2192,6 +2192,20 @@ class BrowserActivity : Activity() {
   } catch (e) {}
   window.__notionPerfTimers = [];
 
+  // 每导航一份状态：记录峰值（Notion 页内路由会重置 performance 资源缓冲，瞬时值会变小，
+  // 峰值才是本页真实成本）和首次 loadComplete 时间。
+  window.__notionPerfState = { navKey: navKey, rcPeak: 0, kbPeak: 0, loadFirst: 0, start: Date.now() };
+
+  // 页面不可见时清掉未触发的采样，避免后台空跑。
+  try {
+    document.addEventListener('visibilitychange', function () {
+      if (document.hidden && window.__notionPerfTimers) {
+        window.__notionPerfTimers.forEach(clearTimeout);
+        window.__notionPerfTimers = [];
+      }
+    });
+  } catch (e) {}
+
   const emit = (payload) => {
     try { console.log('NOTION_PERF:' + JSON.stringify(payload)); } catch (e) {}
   };
@@ -2276,16 +2290,31 @@ class BrowserActivity : Activity() {
       let blocks = 0;
       try { blocks = document.querySelectorAll('[data-block-id]').length; } catch (e) {}
 
+      // 峰值统计（跨采样累积；应对 SPA 路由重置 resource buffer）
+      const loadCompleteMs = Math.round(nav.loadEventEnd || 0);
+      const kbNow = Math.round(totalBytes / 1024);
+      const st = window.__notionPerfState ||
+        (window.__notionPerfState = { rcPeak: 0, kbPeak: 0, loadFirst: 0, start: Date.now() });
+      if (entries.length > st.rcPeak) st.rcPeak = entries.length;
+      if (kbNow > st.kbPeak) st.kbPeak = kbNow;
+      if (!st.loadFirst && loadCompleteMs > 0) st.loadFirst = loadCompleteMs;
+
       emit({
         phase: phase,
+        url: (location.href || '').slice(0, 200),
+        pageId: ((location.href || '').match(/([0-9a-f]{32})/) || [])[1] || '',
+        elMs: Math.round(performance.now()),
         nav: {
           domContentLoaded: Math.round(nav.domContentLoadedEventEnd || 0),
-          loadComplete: Math.round(nav.loadEventEnd || 0),
+          loadComplete: loadCompleteMs,
           ttfb: Math.round(nav.responseStart || 0)
         },
         resourceCount: entries.length,
+        rcPeak: st.rcPeak,
+        kbPeak: st.kbPeak,
+        loadFirstMs: st.loadFirst,
         pending: pending,
-        totalKB: Math.round(totalBytes / 1024),
+        totalKB: kbNow,
         totalMs: Math.round(totalDuration),
         sync: { count: syncCount, p50: percentile(syncDurations, 50), p95: percentile(syncDurations, 95) },
         blocks: blocks,
@@ -2302,8 +2331,9 @@ class BrowserActivity : Activity() {
     }
   };
 
-  // 多次采样：懒加载 chunk 在 onPageFinished 之后才陆续进来，分阶段观察
-  [5000, 15000, 30000].forEach((delay) => {
+  // 多次采样：懒加载 chunk 在 onPageFinished 之后才陆续进来，分阶段观察；
+  // 延长到 120s 以覆盖慢链路下的 loadComplete（实测常见 >30s）。
+  [5000, 15000, 30000, 60000, 90000, 120000].forEach((delay) => {
     window.__notionPerfTimers.push(
       setTimeout(() => run('t' + Math.round(delay / 1000) + 's'), delay)
     );
