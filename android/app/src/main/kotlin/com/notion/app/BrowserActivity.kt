@@ -31,6 +31,7 @@ import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
+import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import java.io.ByteArrayOutputStream
@@ -48,6 +49,8 @@ class BrowserActivity : Activity() {
     private lateinit var editorToolbar: LinearLayout
     private lateinit var editorFormatRow: HorizontalScrollView
     private lateinit var turnIntoPanel: LinearLayout
+    private lateinit var turnIntoButton: TextView
+    private var turnIntoOpen: Boolean = false
     private var loadingPageId: String = ""
     private var isPageLoadPending: Boolean = false
     private var fileChooserCallback: ValueCallback<Array<Uri>>? = null
@@ -437,15 +440,6 @@ class BrowserActivity : Activity() {
             LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f),
         )
 
-        turnIntoPanel = createTurnIntoPanel()
-        root.addView(
-            turnIntoPanel,
-            LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-            ),
-        )
-
         editorToolbar = createEditorToolbar()
         root.addView(
             editorToolbar,
@@ -453,6 +447,13 @@ class BrowserActivity : Activity() {
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
             ),
+        )
+
+        // 「转换」面板固定停靠在底部（工具栏之下），打开时收起输入法，占据键盘原来的位置。
+        turnIntoPanel = createTurnIntoPanel()
+        root.addView(
+            turnIntoPanel,
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(320)),
         )
 
         return root
@@ -488,13 +489,8 @@ class BrowserActivity : Activity() {
             createEditorButton("图片", "上传图片") { runInsertImage() },
             editorButtonParams(),
         )
-        bar.addView(
-            createEditorButton("转换", "转换成") {
-                turnIntoPanel.visibility =
-                    if (turnIntoPanel.visibility == View.VISIBLE) View.GONE else View.VISIBLE
-            },
-            editorButtonParams(),
-        )
+        turnIntoButton = createEditorButton("转换", "转换成") { toggleTurnIntoPanel() }
+        bar.addView(turnIntoButton, editorButtonParams())
         bar.addView(
             createEditorButton("颜色", "颜色") { runWebAction("color", "color") },
             editorButtonParams(),
@@ -588,11 +584,15 @@ class BrowserActivity : Activity() {
     private fun createTurnIntoPanel(): LinearLayout {
         val panel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(0xFFFFFFFF.toInt())
+            setBackgroundColor(0xFFF7F8FA.toInt())
             visibility = View.GONE
-            setPadding(dp(8), dp(6), dp(8), dp(6))
+            setPadding(0, dp(4), 0, 0)
         }
-        // key 与 JS 里的别名表保持一致；icon 用字形，label 为用户看到的名称。
+        // 可竖向滑动：图标+文字一行两个，向上滑动看更多类型（复刻官方转换菜单）。
+        val listContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(8), dp(2), dp(8), dp(8))
+        }
         val items = listOf(
             Triple("text", "T", "文本"),
             Triple("h1", "H1", "标题 1"),
@@ -606,52 +606,113 @@ class BrowserActivity : Activity() {
             Triple("divider", "—", "分割线"),
             Triple("code", "</>", "代码"),
             Triple("page", "▤", "页面"),
+            Triple("callout", "▢", "标注"),
+            Triple("equation", "Σ", "公式块"),
+            Triple("synced", "⇄", "同步区块"),
+            Triple("th1", "H1▸", "折叠标题 1"),
+            Triple("th2", "H2▸", "折叠标题 2"),
+            Triple("th3", "H3▸", "折叠标题 3"),
+            Triple("th4", "H4▸", "折叠标题 4"),
+            Triple("col2", "▯", "2 列"),
+            Triple("col3", "▯", "3 列"),
+            Triple("col4", "▯", "4 列"),
+            Triple("col5", "▯", "5 列"),
         )
-        items.chunked(3).forEach { rowItems ->
+        items.chunked(2).forEach { rowItems ->
             val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
             rowItems.forEach { item ->
                 row.addView(
                     createTurnIntoCell(item.first, item.second, item.third),
-                    LinearLayout.LayoutParams(0, dp(60), 1f),
+                    LinearLayout.LayoutParams(0, dp(52), 1f),
                 )
             }
-            repeat(3 - rowItems.size) {
-                row.addView(View(this), LinearLayout.LayoutParams(0, dp(60), 1f))
+            if (rowItems.size < 2) {
+                row.addView(View(this), LinearLayout.LayoutParams(0, dp(52), 1f))
             }
-            panel.addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(60)))
+            listContainer.addView(
+                row,
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(52)),
+            )
         }
+        val scroll = ScrollView(this).apply {
+            isFillViewport = true
+            isVerticalScrollBarEnabled = false
+            addView(
+                listContainer,
+                ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                ),
+            )
+        }
+        panel.addView(
+            scroll,
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f),
+        )
         return panel
     }
 
     private fun createTurnIntoCell(key: String, icon: String, label: String): LinearLayout {
         val cell = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
             isClickable = true
+            setPadding(dp(10), 0, dp(6), 0)
             setOnClickListener {
-                turnIntoPanel.visibility = View.GONE
                 runTurnInto(key, label)
+                closeTurnInto(reshowIme = true, imeDelayMs = 1700L)
             }
         }
         cell.addView(
             TextView(this).apply {
                 text = icon
-                textSize = 17f
+                textSize = 15f
                 gravity = Gravity.CENTER
                 setTextColor(0xFF37352F.toInt())
             },
-            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f),
+            LinearLayout.LayoutParams(dp(40), ViewGroup.LayoutParams.WRAP_CONTENT),
         )
         cell.addView(
             TextView(this).apply {
                 text = label
-                textSize = 11f
-                gravity = Gravity.CENTER
-                setTextColor(0xFF6B6B6B.toInt())
+                textSize = 14f
+                setTextColor(0xFF37352F.toInt())
             },
-            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(20)),
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
         )
         return cell
+    }
+
+    private fun toggleTurnIntoPanel() {
+        if (turnIntoOpen) closeTurnInto(reshowIme = true) else openTurnInto()
+    }
+
+    /** 打开：收起输入法，面板占据键盘位置，转换按钮变暗表示激活。 */
+    private fun openTurnInto() {
+        turnIntoOpen = true
+        turnIntoPanel.visibility = View.VISIBLE
+        turnIntoButton.alpha = 0.35f
+        editorToolbar.visibility = View.VISIBLE
+        val imm = getSystemService(INPUT_METHOD_SERVICE) as? InputMethodManager
+        imm?.hideSoftInputFromWindow(window.decorView.windowToken, 0)
+        writeBrowserLog("editor toolbar [turninto] panel opened")
+    }
+
+    /** 关闭：隐藏面板；reshowIme=true 时自动重新弹出键盘并恢复按钮态。 */
+    private fun closeTurnInto(reshowIme: Boolean, imeDelayMs: Long = 120L) {
+        if (!turnIntoOpen && turnIntoPanel.visibility != View.VISIBLE) return
+        turnIntoOpen = false
+        turnIntoPanel.visibility = View.GONE
+        turnIntoButton.alpha = 1f
+        if (reshowIme) {
+            val view = webView
+            view?.requestFocus()
+            view?.postDelayed({
+                val imm = getSystemService(INPUT_METHOD_SERVICE) as? InputMethodManager
+                imm?.showSoftInput(view, 0)
+            }, imeDelayMs)
+        }
+        writeBrowserLog("editor toolbar [turninto] panel closed reshowIme=$reshowIme")
     }
 
     private fun runTurnInto(key: String, label: String) {
@@ -801,6 +862,7 @@ class BrowserActivity : Activity() {
     }
 
     private fun hideIme() {
+        if (turnIntoOpen) closeTurnInto(reshowIme = false)
         val imm = getSystemService(INPUT_METHOD_SERVICE) as? InputMethodManager
         imm?.hideSoftInputFromWindow(window.decorView.windowToken, 0)
         webView?.clearFocus()
@@ -817,12 +879,10 @@ class BrowserActivity : Activity() {
             val screenHeight = decor.rootView.height
             val heightDiff = screenHeight - rect.bottom
             val imeVisible = heightDiff > screenHeight * 0.15
-            val target = if (imeVisible) View.VISIBLE else View.GONE
+            // 打开「转换」面板时输入法会主动收起，此时仍要保留工具栏（面板在工具栏下方）。
+            val target = if (imeVisible || turnIntoOpen) View.VISIBLE else View.GONE
             if (editorToolbar.visibility != target) {
                 editorToolbar.visibility = target
-            }
-            if (target != View.VISIBLE) {
-                turnIntoPanel.visibility = View.GONE
             }
         }
     }
@@ -1389,17 +1449,28 @@ class BrowserActivity : Activity() {
   };
   var TURN_ALIASES = {
     text: ['文本', 'text', '正文'],
-    h1: ['标题 1', '标题1', 'heading 1', 'h1'],
-    h2: ['标题 2', '标题2', 'heading 2', 'h2'],
-    h3: ['标题 3', '标题3', 'heading 3', 'h3'],
+    h1: ['标题 1', '标题1', 'heading 1'],
+    h2: ['标题 2', '标题2', 'heading 2'],
+    h3: ['标题 3', '标题3', 'heading 3'],
     bullet: ['项目符号列表', '项目符号', '无序列表', 'bulleted list'],
     number: ['编号列表', '编号', '数字列表', 'numbered list'],
-    todo: ['待办列表', '待办事项', '待办', 'to-do list', 'todo'],
-    toggle: ['折叠列表', '折叠', 'toggle list', 'toggle'],
+    todo: ['待办事项', '待办列表', '待办', 'to-do list', 'todo'],
+    toggle: ['折叠列表', '折叠', 'toggle list'],
     quote: ['引用', 'quote'],
     divider: ['分割线', 'divider'],
     code: ['代码', 'code'],
-    page: ['页面', 'page']
+    page: ['页面', 'page'],
+    callout: ['标注', 'callout'],
+    equation: ['公式块', '公式', 'equation'],
+    synced: ['同步区块', '同步', 'synced block', 'synced'],
+    th1: ['折叠标题 1', '折叠标题1', 'toggle heading 1'],
+    th2: ['折叠标题 2', '折叠标题2', 'toggle heading 2'],
+    th3: ['折叠标题 3', '折叠标题3', 'toggle heading 3'],
+    th4: ['折叠标题 4', '折叠标题4', 'toggle heading 4'],
+    col2: ['2 列', '2列', '两列', '2 columns'],
+    col3: ['3 列', '3列', '三列', '3 columns'],
+    col4: ['4 列', '4列', '四列', '4 columns'],
+    col5: ['5 列', '5列', '五列', '5 columns']
   };
   function nnorm(s) { return (s || '').toLowerCase().replace(/\s+/g, ''); }
   function visibleMenuRoots() {
@@ -1434,7 +1505,7 @@ class BrowserActivity : Activity() {
         );
       }
       var labels = [];
-      var hit = null;
+      var cand = [];
       for (var i = 0; i < scopeEls.length; i++) {
         var el = scopeEls[i];
         var b = el.getBoundingClientRect();
@@ -1450,11 +1521,21 @@ class BrowserActivity : Activity() {
         }
         if (childSame) continue;
         if (labels.indexOf(t) < 0) labels.push(t);
-        var n = nnorm(t);
-        for (var a = 0; a < aliases.length; a++) {
-          if (n === aliases[a] || n.indexOf(aliases[a]) >= 0) { hit = el; break; }
+        cand.push({ el: el, n: nnorm(t) });
+      }
+      var hit = null;
+      // 先精确匹配，避免「标题 1」误命中「折叠标题 1」这类包含关系。
+      for (var a = 0; a < aliases.length && !hit; a++) {
+        for (var k = 0; k < cand.length; k++) {
+          if (cand[k].n === aliases[a]) { hit = cand[k].el; break; }
         }
-        if (hit) break;
+      }
+      if (!hit) {
+        for (var a2 = 0; a2 < aliases.length && !hit; a2++) {
+          for (var k2 = 0; k2 < cand.length; k2++) {
+            if (cand[k2].n.indexOf(aliases[a2]) >= 0) { hit = cand[k2].el; break; }
+          }
+        }
       }
       if (hit) {
         clearInterval(timer);
