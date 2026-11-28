@@ -16,12 +16,14 @@ import android.os.Bundle
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.view.KeyEvent
 import android.view.inputmethod.InputMethodManager
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebView
 import android.widget.Button
 import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
 import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -39,7 +41,7 @@ class BrowserActivity : Activity() {
     private lateinit var browserLoadingMessage: TextView
     private lateinit var browserLoadingRetryButton: Button
     private var webView: WebView? = null
-    private lateinit var editorToolbar: LinearLayout
+    private lateinit var editorToolbar: HorizontalScrollView
     private var loadingPageId: String = ""
     private var isPageLoadPending: Boolean = false
     private var fileChooserCallback: ValueCallback<Array<Uri>>? = null
@@ -429,16 +431,23 @@ class BrowserActivity : Activity() {
      * 贴键盘的原生编辑工具栏（方案 A）：仅在输入法弹出时显示，位于 WebView 下方、
      * 随 adjustResize 自动顶到键盘正上方。动作通过 evaluateJavascript 驱动网页编辑器。
      */
-    private fun createEditorToolbar(): LinearLayout {
+    private fun createEditorToolbar(): HorizontalScrollView {
         val bar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setBackgroundColor(0xFFFFFFFF.toInt())
             setPadding(dp(4), 0, dp(4), 0)
-            visibility = View.GONE
         }
         bar.addView(
-            createEditorButton("＋", "新增块") { runWebAction("add", "add") },
+            createEditorButton("↶", "撤回") { sendCtrlKey(KeyEvent.KEYCODE_Z) },
+            editorButtonParams(),
+        )
+        bar.addView(
+            createEditorButton("↷", "前进") { sendCtrlKey(KeyEvent.KEYCODE_Y) },
+            editorButtonParams(),
+        )
+        bar.addView(
+            createEditorButton("图片", "上传图片") { runInsertImage() },
             editorButtonParams(),
         )
         bar.addView(
@@ -457,11 +466,46 @@ class BrowserActivity : Activity() {
             createEditorButton("收起", "收起键盘") { hideIme() },
             editorButtonParams(),
         )
-        return bar
+        return HorizontalScrollView(this).apply {
+            isFillViewport = false
+            horizontalScrollBarEnabled = false
+            setBackgroundColor(0xFFFFFFFF.toInt())
+            visibility = View.GONE
+            addView(
+                bar,
+                ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                ),
+            )
+        }
     }
 
     private fun editorButtonParams(): LinearLayout.LayoutParams =
-        LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
+        LinearLayout.LayoutParams(dp(64), ViewGroup.LayoutParams.MATCH_PARENT)
+
+    private fun sendCtrlKey(keyCode: Int, shift: Boolean = false) {
+        val view = webView ?: return
+        val now = android.os.SystemClock.uptimeMillis()
+        var meta = KeyEvent.META_CTRL_ON or KeyEvent.META_CTRL_LEFT_ON
+        if (shift) {
+            meta = meta or KeyEvent.META_SHIFT_ON or KeyEvent.META_SHIFT_LEFT_ON
+        }
+        view.requestFocus()
+        view.dispatchKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, keyCode, 0, meta))
+        view.dispatchKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_UP, keyCode, 0, meta))
+        writeBrowserLog("editor toolbar keyevent: code=$keyCode shift=$shift")
+    }
+
+    private fun runInsertImage() {
+        val view = webView ?: return
+        view.evaluateJavascript(
+            "(function(){try{return (window.__nliteInsertImage?window.__nliteInsertImage():'NOFUNC')" +
+                "catch(e){return 'ERR:'+e}})()",
+        ) { result ->
+            writeBrowserLog("editor toolbar [image] -> $result")
+        }
+    }
 
     private fun createEditorButton(
         label: String,
@@ -996,6 +1040,19 @@ class BrowserActivity : Activity() {
     else if (name === 'comment') r = clickBy(function(b){ return /comment|评论|回复/i.test(label(b)); });
     else if (name === 'image') r = clickBy(function(b){ return /image|图片|photo|media|上传/i.test(label(b)); });
     if (!r) return 'NOT_FOUND btns=' + info;
+    return r;
+  };
+  window.__nliteInsertImage = function() {
+    var r = (window.__nliteClickAction ? window.__nliteClickAction('add') : 'NOADD');
+    setTimeout(function() {
+      try {
+        var els = document.querySelectorAll('div,button,[role="button"],[role="menuitem"]');
+        for (var i = 0; i < els.length; i++) {
+          var t = (els[i].innerText || els[i].getAttribute('aria-label') || '').trim();
+          if (t === '图片' || t === 'Image') { els[i].click(); return; }
+        }
+      } catch (e) {}
+    }, 400);
     return r;
   };
   return 'READY';
