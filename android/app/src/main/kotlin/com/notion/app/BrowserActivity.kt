@@ -594,29 +594,29 @@ class BrowserActivity : Activity() {
             setPadding(dp(8), dp(2), dp(8), dp(8))
         }
         val items = listOf(
-            Triple("text", "T", "文本"),
-            Triple("h1", "H1", "标题 1"),
-            Triple("h2", "H2", "标题 2"),
-            Triple("h3", "H3", "标题 3"),
-            Triple("bullet", "•", "项目符号"),
-            Triple("number", "1.", "编号"),
-            Triple("todo", "☑", "待办"),
-            Triple("toggle", "▸", "折叠"),
-            Triple("quote", "❝", "引用"),
-            Triple("divider", "—", "分割线"),
-            Triple("code", "</>", "代码"),
-            Triple("page", "▤", "页面"),
-            Triple("callout", "▢", "标注"),
-            Triple("equation", "Σ", "公式块"),
-            Triple("synced", "⇄", "同步区块"),
-            Triple("th1", "H1▸", "折叠标题 1"),
-            Triple("th2", "H2▸", "折叠标题 2"),
-            Triple("th3", "H3▸", "折叠标题 3"),
-            Triple("th4", "H4▸", "折叠标题 4"),
-            Triple("col2", "▯", "2 列"),
-            Triple("col3", "▯", "3 列"),
-            Triple("col4", "▯", "4 列"),
-            Triple("col5", "▯", "5 列"),
+            Triple("text", R.drawable.ic_nb_text, "文本"),
+            Triple("h1", R.drawable.ic_nb_h1, "标题 1"),
+            Triple("h2", R.drawable.ic_nb_h2, "标题 2"),
+            Triple("h3", R.drawable.ic_nb_h3, "标题 3"),
+            Triple("bullet", R.drawable.ic_nb_bullet, "项目符号"),
+            Triple("number", R.drawable.ic_nb_number, "编号"),
+            Triple("todo", R.drawable.ic_nb_todo, "待办"),
+            Triple("toggle", R.drawable.ic_nb_toggle, "折叠"),
+            Triple("quote", R.drawable.ic_nb_quote, "引用"),
+            Triple("divider", R.drawable.ic_nb_divider, "分割线"),
+            Triple("code", R.drawable.ic_nb_code, "代码"),
+            Triple("page", R.drawable.ic_nb_page, "页面"),
+            Triple("callout", R.drawable.ic_nb_callout, "标注"),
+            Triple("equation", R.drawable.ic_nb_equation, "公式块"),
+            Triple("synced", R.drawable.ic_nb_synced, "同步区块"),
+            Triple("th1", R.drawable.ic_nb_th1, "折叠标题 1"),
+            Triple("th2", R.drawable.ic_nb_th2, "折叠标题 2"),
+            Triple("th3", R.drawable.ic_nb_th3, "折叠标题 3"),
+            Triple("th4", R.drawable.ic_nb_th4, "折叠标题 4"),
+            Triple("col2", R.drawable.ic_nb_col2, "2 列"),
+            Triple("col3", R.drawable.ic_nb_col3, "3 列"),
+            Triple("col4", R.drawable.ic_nb_col4, "4 列"),
+            Triple("col5", R.drawable.ic_nb_col5, "5 列"),
         )
         items.chunked(2).forEach { rowItems ->
             val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
@@ -652,12 +652,12 @@ class BrowserActivity : Activity() {
         return panel
     }
 
-    private fun createTurnIntoCell(key: String, icon: String, label: String): LinearLayout {
+    private fun createTurnIntoCell(key: String, iconRes: Int, label: String): LinearLayout {
         val cell = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             isClickable = true
-            setPadding(dp(10), 0, dp(6), 0)
+            setPadding(dp(12), 0, dp(6), 0)
             setOnClickListener {
                 // 先收起面板并恢复输入法：Notion 的网页动作栏只有在键盘弹出/编辑态时才存在，
                 // 键盘收起时它会从 DOM 移除，导致无法点它的「转换」。所以先恢复键盘再驱动。
@@ -666,13 +666,13 @@ class BrowserActivity : Activity() {
             }
         }
         cell.addView(
-            TextView(this).apply {
-                text = icon
-                textSize = 15f
-                gravity = Gravity.CENTER
-                setTextColor(0xFF37352F.toInt())
+            ImageView(this).apply {
+                setImageResource(iconRes)
+                scaleType = ImageView.ScaleType.FIT_CENTER
             },
-            LinearLayout.LayoutParams(dp(40), ViewGroup.LayoutParams.WRAP_CONTENT),
+            LinearLayout.LayoutParams(dp(22), dp(22)).apply {
+                marginEnd = dp(10)
+            },
         )
         cell.addView(
             TextView(this).apply {
