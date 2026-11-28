@@ -204,13 +204,49 @@ class BrowserActivity : Activity() {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         BrowserWebViewHolder.cancelIdleRelease()
         if (requestCode == FILE_CHOOSER_REQUEST_CODE) {
-            val result = if (resultCode == RESULT_OK) {
+            val isOk = resultCode == RESULT_OK
+            val parsed = if (isOk) {
                 WebChromeClient.FileChooserParams.parseResult(resultCode, data)
             } else {
                 null
             }
-            fileChooserCallback?.onReceiveValue(result)
+            val clipData = data?.clipData
+            val clipCount = clipData?.itemCount ?: 0
+            val clipUri0 = if (clipCount > 0) clipData?.getItemAt(0)?.uri else null
+            // 部分机型/WebView 的 FileChooserParams.parseResult 只认 intent.getData()，
+            // 当系统 PhotoPicker 以 ClipData 回传（getData() 为 null，多选场景常见）时会返回 null，
+            // 导致 WebView 把有效选择当作“用户取消”。这里补 ClipData 兜底解析。
+            val result = if (parsed != null && parsed.isNotEmpty()) {
+                parsed
+            } else {
+                val manual = mutableListOf<Uri>()
+                if (clipData != null) {
+                    for (i in 0 until clipData.itemCount) {
+                        clipData.getItemAt(i)?.uri?.let { manual.add(it) }
+                    }
+                }
+                data?.data?.let { manual.add(it) }
+                manual.toTypedArray().takeIf { it.isNotEmpty() }
+            }
+            writeBrowserLog(
+                "file chooser result: resultCode=" + resultCode +
+                    "(" + (if (isOk) "RESULT_OK" else "RESULT_CANCELED/other") + ")" +
+                    " dataNull=" + (data == null) +
+                    " dataUri=" + data?.data +
+                    " clipCount=" + clipCount +
+                    " clipUri0=" + clipUri0 +
+                    " callbackNull=" + (fileChooserCallback == null) +
+                    " parseResultCount=" + (parsed?.size ?: -1) +
+                    " finalCount=" + (result?.size ?: -1) +
+                    " finalUris=" + (result?.take(3)?.joinToString(",") ?: ""),
+            )
+            val callback = fileChooserCallback
             fileChooserCallback = null
+            if (callback != null) {
+                callback.onReceiveValue(result)
+            } else {
+                writeBrowserLog("file chooser result dropped: fileChooserCallback was null")
+            }
             return
         }
         super.onActivityResult(requestCode, resultCode, data)
@@ -558,9 +594,21 @@ class BrowserActivity : Activity() {
         fileChooserCallback?.onReceiveValue(null)
         fileChooserCallback = filePathCallback
         return try {
-            startActivityForResult(fileChooserParams.createIntent(), FILE_CHOOSER_REQUEST_CODE)
+            val chooserIntent = fileChooserParams.createIntent()
+            writeBrowserLog(
+                "file chooser requested: acceptTypes=" +
+                    (fileChooserParams.acceptTypes?.joinToString(",") ?: "") +
+                    " mode=" + fileChooserParams.mode +
+                    " action=" + chooserIntent.action +
+                    " type=" + chooserIntent.type +
+                    " extraMime=" +
+                    (chooserIntent.getStringArrayExtra(Intent.EXTRA_MIME_TYPES)?.joinToString(",") ?: "") +
+                    " allowMultiple=" + chooserIntent.getBooleanExtra(Intent.EXTRA_ALLOW_MULTIPLE, false),
+            )
+            startActivityForResult(chooserIntent, FILE_CHOOSER_REQUEST_CODE)
             true
-        } catch (_: ActivityNotFoundException) {
+        } catch (e: ActivityNotFoundException) {
+            writeBrowserLog("file chooser launch failed: ActivityNotFoundException ${e.message}")
             fileChooserCallback = null
             Toast.makeText(this, "没有可用的文件选择器", Toast.LENGTH_SHORT).show()
             false
