@@ -664,7 +664,7 @@ class BrowserActivity : Activity() {
                 closeTurnInto(reshowIme = false)
                 webView?.postDelayed({ refocusEditable() }, 200L)
                 webView?.postDelayed({ showImeAndLog() }, 500L)
-                webView?.postDelayed({ runTurnInto(key, label) }, 900L)
+                webView?.postDelayed({ runTurnInto(key, label) }, 1200L)
             }
         }
         cell.addView(
@@ -740,7 +740,7 @@ class BrowserActivity : Activity() {
                         ?.showSoftInput(view, 0)
                 }
             }
-        }, 6500)
+        }, 12000)
     }
 
     private fun refocusEditable() {
@@ -763,7 +763,10 @@ class BrowserActivity : Activity() {
                 false
             }
             writeBrowserLog("editor toolbar [turninto] showIme imeVisible=$visible")
-        }, 350L)
+            view.evaluateJavascript(
+                "(function(){try{return (window.__nliteBarState?String(window.__nliteBarState()):'NOFUNC')}catch(e){return 'ERR:'+e}})()",
+            ) { r -> writeBrowserLog("editor toolbar [turninto] barState=$r") }
+        }, 700L)
     }
 
     private fun sendCtrlKey(keyCode: Int, shift: Boolean = false) {
@@ -1548,6 +1551,9 @@ class BrowserActivity : Activity() {
       return b.width > 0 && b.height > 0;
     });
   }
+  window.__nliteBarState = function() {
+    try { return !!document.querySelector('[style*="c-keyActBarBac"]'); } catch (e) { return 'ERR'; }
+  };
   window.__nliteSlashTurnInto = function(key) {
     try {
       var aliases = (TURN_ALIASES[key] || [key]).map(nnorm);
@@ -1676,13 +1682,13 @@ class BrowserActivity : Activity() {
       }
     }, 120);
     }
-    // 键盘刚恢复时 Notion 动作栏可能还没渲染，重试点击「转换」直到出现。
+    // 键盘刚恢复时 Notion 动作栏可能还没渲染，重试点击「转换」直到出现（最多约 6s）。
     var openAttempts = 0;
     (function tryOpen() {
       var opened = (window.__nliteClickAction ? window.__nliteClickAction('turninto') : 'NOBAR');
       if (String(opened).indexOf('OK') === 0) { startPick(); return; }
       openAttempts++;
-      if (openAttempts >= 16) {
+      if (openAttempts >= 40) {
         // 动作栏始终没出现：改走「/」斜杠菜单（不依赖动作栏）。
         try {
           window.__nliteSlashTurnInto(key);
@@ -1691,7 +1697,7 @@ class BrowserActivity : Activity() {
         }
         return;
       }
-      setTimeout(tryOpen, 120);
+      setTimeout(tryOpen, 150);
     })();
     return 'FIRED';
   };
