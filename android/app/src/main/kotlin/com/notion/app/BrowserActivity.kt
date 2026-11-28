@@ -6,6 +6,7 @@ import android.content.ClipboardManager
 import android.content.ClipData
 import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.graphics.Rect
 import android.graphics.Typeface
 import android.text.TextUtils
 import android.net.Uri
@@ -15,6 +16,7 @@ import android.os.Bundle
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.view.inputmethod.InputMethodManager
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebView
@@ -37,6 +39,7 @@ class BrowserActivity : Activity() {
     private lateinit var browserLoadingMessage: TextView
     private lateinit var browserLoadingRetryButton: Button
     private var webView: WebView? = null
+    private lateinit var editorToolbar: LinearLayout
     private var loadingPageId: String = ""
     private var isPageLoadPending: Boolean = false
     private var fileChooserCallback: ValueCallback<Array<Uri>>? = null
@@ -66,6 +69,7 @@ class BrowserActivity : Activity() {
             intent.getBooleanExtra(EXTRA_PENDING_CREATE, false) -> loadPendingCreatePage()
             else -> loadInitialPage()
         }
+        setupEditorToolbarVisibility()
     }
 
     override fun onDestroy() {
@@ -412,7 +416,118 @@ class BrowserActivity : Activity() {
             LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f),
         )
 
+        editorToolbar = createEditorToolbar()
+        root.addView(
+            editorToolbar,
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48)),
+        )
+
         return root
+    }
+
+    /**
+     * 贴键盘的原生编辑工具栏（方案 A）：仅在输入法弹出时显示，位于 WebView 下方、
+     * 随 adjustResize 自动顶到键盘正上方。动作通过 evaluateJavascript 驱动网页编辑器。
+     */
+    private fun createEditorToolbar(): LinearLayout {
+        val bar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setBackgroundColor(0xFFFFFFFF.toInt())
+            setPadding(dp(4), 0, dp(4), 0)
+            visibility = View.GONE
+        }
+        bar.addView(
+            createEditorButton("↶", "撤销") { runEditorCommand("undo", "document.execCommand('undo')") },
+            editorButtonParams(),
+        )
+        bar.addView(
+            createEditorButton("↷", "重做") { runEditorCommand("redo", "document.execCommand('redo')") },
+            editorButtonParams(),
+        )
+        bar.addView(
+            createEditorButton("B", "加粗") { toggleInlineCommand("bold", it) },
+            editorButtonParams(),
+        )
+        bar.addView(
+            createEditorButton("I", "斜体") { toggleInlineCommand("italic", it) },
+            editorButtonParams(),
+        )
+        bar.addView(
+            createEditorButton("U", "下划线") { toggleInlineCommand("underline", it) },
+            editorButtonParams(),
+        )
+        bar.addView(
+            createEditorButton("收起", "收起键盘") { hideIme() },
+            editorButtonParams(),
+        )
+        return bar
+    }
+
+    private fun editorButtonParams(): LinearLayout.LayoutParams =
+        LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
+
+    private fun createEditorButton(
+        label: String,
+        description: String,
+        onClick: (TextView) -> Unit,
+    ): TextView {
+        return TextView(this).apply {
+            text = label
+            contentDescription = description
+            textSize = 15f
+            gravity = Gravity.CENTER
+            setTextColor(0xFF37352F.toInt())
+            setPadding(dp(4), dp(8), dp(4), dp(8))
+            setOnClickListener { onClick(this) }
+        }
+    }
+
+    private fun runEditorCommand(label: String, js: String) {
+        val view = webView ?: return
+        view.evaluateJavascript(
+            "(function(){try{return String($js)}catch(e){return 'ERR:'+e}})()",
+        ) { result ->
+            writeBrowserLog("editor toolbar [$label] -> $result")
+        }
+    }
+
+    private fun toggleInlineCommand(name: String, button: TextView) {
+        val view = webView ?: return
+        view.evaluateJavascript(
+            "(function(){try{return String(document.execCommand('$name'))}catch(e){return 'ERR:'+e}})()",
+        ) { result ->
+            writeBrowserLog("editor toolbar [$name] exec -> $result")
+        }
+        view.evaluateJavascript(
+            "(function(){try{return String(document.queryCommandState('$name'))}catch(e){return 'false'}})()",
+        ) { state ->
+            val active = state?.contains("true") == true
+            button.setTextColor(if (active) 0xFF2563EB.toInt() else 0xFF37352F.toInt())
+            writeBrowserLog("editor toolbar [$name] state -> $state")
+        }
+    }
+
+    private fun hideIme() {
+        val imm = getSystemService(INPUT_METHOD_SERVICE) as? InputMethodManager
+        imm?.hideSoftInputFromWindow(window.decorView.windowToken, 0)
+        webView?.clearFocus()
+        editorToolbar.visibility = View.GONE
+    }
+
+    private fun setupEditorToolbarVisibility() {
+        val decor = window.decorView
+        decor.viewTreeObserver.addOnGlobalLayoutListener {
+            val rect = Rect()
+            decor.getWindowVisibleDisplayFrame(rect)
+            val screenHeight = decor.rootView.height
+            val heightDiff = screenHeight - rect.bottom
+            val imeVisible = heightDiff > screenHeight * 0.15
+            val target = if (imeVisible) View.VISIBLE else View.GONE
+            if (editorToolbar.visibility != target) {
+                editorToolbar.visibility = target
+            }
+        }
     }
 
     private fun createToolbarIconButton(
