@@ -58,6 +58,10 @@ internal object BrowserWebViewHolder {
     @Volatile
     private var blockCounter = 0
 
+    /** 累计本地回源命中次数，仅用于节流日志。 */
+    @Volatile
+    private var localAssetCounter = 0
+
     private val idleReleaseRunnable = Runnable {
         writeBrowserLog("idle release timeout, releasing webview")
         destroyWebView()
@@ -72,6 +76,9 @@ internal object BrowserWebViewHolder {
     internal fun obtain(activity: BrowserActivity): WebView {
         cancelIdleRelease()
         if (appContext == null) appContext = activity.applicationContext
+        // 只在安全时机（页面开始前）应用上一轮后台准备好的新快照，避免同页混代
+        OfficialAssetBundle.applyPendingSwitch()
+        OfficialAssetBundle.refreshIfStale(activity.applicationContext)
         val previous = currentActivity
         if (previous != null && previous !== activity) {
             writeBrowserLog("obtain: previous activity still bound, replacing")
@@ -205,6 +212,18 @@ internal object BrowserWebViewHolder {
 
         override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
             val url = request.url?.toString() ?: return null
+            // 本地回源官方静态资源包（HTML/API 不拦，缺失自动回退网络）
+            OfficialAssetBundle.responseFor(
+                request.url,
+                request.isForMainFrame,
+                request.requestHeaders,
+            )?.let { local ->
+                localAssetCounter += 1
+                if (localAssetCounter % 200 == 1) {
+                    writeBrowserLog("local asset served (#$localAssetCounter): ${request.url?.path}")
+                }
+                return local
+            }
             if (isBlockedRequest(url)) {
                 // 立即返回空响应，避免请求真正发出后等 DNS/连接超时。
                 // 实证（2026-10-09 perf 探针）：splunkcloud 4 次加载累计耗时 121.8s、
@@ -220,6 +239,8 @@ internal object BrowserWebViewHolder {
 
         override fun onPageFinished(view: WebView, url: String) {
             currentActivity?.onBrowserPageFinished(view, url)
+            // 本页已结束，切换新快照不会造成混代；同时输出命中统计/漂移信号
+            OfficialAssetBundle.onPageFinished(view.context)
         }
 
         override fun onReceivedError(
