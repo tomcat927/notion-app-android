@@ -76,7 +76,9 @@ internal object BrowserWebViewHolder {
     internal fun obtain(activity: BrowserActivity): WebView {
         cancelIdleRelease()
         if (appContext == null) appContext = activity.applicationContext
-        OfficialAssetBundle.ensureCopied(activity.applicationContext)
+        // 只在安全时机（页面开始前）应用上一轮后台准备好的新快照，避免同页混代
+        OfficialAssetBundle.applyPendingSwitch()
+        OfficialAssetBundle.refreshIfStale(activity.applicationContext)
         val previous = currentActivity
         if (previous != null && previous !== activity) {
             writeBrowserLog("obtain: previous activity still bound, replacing")
@@ -211,7 +213,11 @@ internal object BrowserWebViewHolder {
         override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
             val url = request.url?.toString() ?: return null
             // 本地回源官方静态资源包（HTML/API 不拦，缺失自动回退网络）
-            OfficialAssetBundle.responseFor(view.context, request.url, request.isForMainFrame)?.let { local ->
+            OfficialAssetBundle.responseFor(
+                request.url,
+                request.isForMainFrame,
+                request.requestHeaders,
+            )?.let { local ->
                 localAssetCounter += 1
                 if (localAssetCounter % 200 == 1) {
                     writeBrowserLog("local asset served (#$localAssetCounter): ${request.url?.path}")
@@ -233,6 +239,8 @@ internal object BrowserWebViewHolder {
 
         override fun onPageFinished(view: WebView, url: String) {
             currentActivity?.onBrowserPageFinished(view, url)
+            // 本页已结束，切换新快照不会造成混代；同时输出命中统计/漂移信号
+            OfficialAssetBundle.onPageFinished(view.context)
         }
 
         override fun onReceivedError(
