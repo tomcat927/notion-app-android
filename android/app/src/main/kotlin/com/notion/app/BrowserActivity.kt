@@ -616,12 +616,12 @@ class BrowserActivity : Activity() {
             Triple("h1", R.drawable.ic_nb_h1, "标题 1"),
             Triple("h2", R.drawable.ic_nb_h2, "标题 2"),
             Triple("h3", R.drawable.ic_nb_h3, "标题 3"),
+            Triple("h4", R.drawable.ic_nb_h4, "标题 4"),
             Triple("bullet", R.drawable.ic_nb_bullet, "项目符号"),
             Triple("number", R.drawable.ic_nb_number, "编号"),
             Triple("todo", R.drawable.ic_nb_todo, "待办"),
             Triple("toggle", R.drawable.ic_nb_toggle, "折叠"),
             Triple("quote", R.drawable.ic_nb_quote, "引用"),
-            Triple("divider", R.drawable.ic_nb_divider, "分割线"),
             Triple("code", R.drawable.ic_nb_code, "代码"),
             Triple("page", R.drawable.ic_nb_page, "页面"),
             Triple("callout", R.drawable.ic_nb_callout, "标注"),
@@ -1027,6 +1027,32 @@ class BrowserActivity : Activity() {
         ) { result ->
             writeBrowserLog("editor toolbar [$label] -> $result")
         }
+    }
+
+    /** 点「更多」菜单里带文字的项（评论/删除等图标动作的兜底）。 */
+    private fun runMoreItem(label: String) {
+        val view = webView ?: return
+        view.evaluateJavascript(
+            "(function(){try{return (window.__nliteMoreItem?window.__nliteMoreItem('" + label +
+                "'):'NOFUNC')}catch(e){return 'ERR:'+e}})()",
+        ) { result ->
+            writeBrowserLog("editor toolbar [more:$label] fired -> $result")
+        }
+        view.postDelayed({
+            view.evaluateJavascript("(window.__nliteLastMoreItemResult||'pending')") { r ->
+                writeBrowserLog("editor toolbar [more:$label] result -> $r")
+            }
+        }, 3000)
+    }
+
+    /** 直接向网页编辑器发送字符键（如 '@' 触发提及菜单）。 */
+    private fun sendCharKey(keyCode: Int) {
+        val view = webView ?: return
+        val now = android.os.SystemClock.uptimeMillis()
+        view.requestFocus()
+        view.dispatchKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, keyCode, 0))
+        view.dispatchKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_UP, keyCode, 0))
+        writeBrowserLog("editor toolbar char keyevent: code=$keyCode")
     }
 
     private fun hideIme() {
@@ -1649,6 +1675,7 @@ class BrowserActivity : Activity() {
     h1: ['标题 1', '标题1', 'heading 1'],
     h2: ['标题 2', '标题2', 'heading 2'],
     h3: ['标题 3', '标题3', 'heading 3'],
+    h4: ['标题 4', '标题4', 'heading 4'],
     bullet: ['项目符号列表', '项目符号', '无序列表', 'bulleted list'],
     number: ['编号列表', '编号', '数字列表', 'numbered list'],
     todo: ['待办事项', '待办列表', '待办', 'to-do list', 'todo'],
@@ -1766,6 +1793,53 @@ class BrowserActivity : Activity() {
       }, 120);
       return 'SLASH_FIRED';
     } catch (e) { return 'SLASH_ERR:' + e; }
+  };
+  // 「更多」菜单里按文字点某一项（评论/删除等无文字图标的动作走这里）。
+  window.__nliteMoreItem = function(label) {
+    window.__nliteLastMoreItemResult = 'pending';
+    var opened = (window.__nliteClickAction ? window.__nliteClickAction('more') : 'NOBAR');
+    if (String(opened).indexOf('OK') !== 0) {
+      window.__nliteLastMoreItemResult = 'open-fail:' + opened;
+      return opened;
+    }
+    var target = nnorm(label);
+    var tries = 0;
+    var timer = setInterval(function() {
+      tries++;
+      var roots = visibleMenuRoots();
+      var els = [];
+      if (roots.length) {
+        for (var r = 0; r < roots.length; r++) els = els.concat(Array.prototype.slice.call(roots[r].querySelectorAll('*')));
+      } else {
+        els = Array.prototype.slice.call(document.querySelectorAll('[role="menuitem"],[role="option"],[role="button"]'));
+      }
+      var hit = null;
+      var labels = [];
+      for (var i = 0; i < els.length; i++) {
+        var el = els[i];
+        var b = el.getBoundingClientRect();
+        if (!b.width || !b.height) continue;
+        var t = (el.innerText || '').replace(/\s+/g, ' ').trim();
+        if (!t || t.length > 12) continue;
+        var childSame = false;
+        for (var c = 0; c < el.children.length; c++) {
+          if (((el.children[c].innerText || '').replace(/\s+/g, ' ').trim()) === t) { childSame = true; break; }
+        }
+        if (childSame) continue;
+        if (labels.indexOf(t) < 0) labels.push(t);
+        if (nnorm(t) === target) { hit = el; break; }
+      }
+      if (hit) {
+        clearInterval(timer);
+        var tgt = hit.closest('[role="menuitem"],[role="option"],[role="button"],button') || hit;
+        try { tgt.click(); } catch (e) {}
+        window.__nliteLastMoreItemResult = 'clicked:' + (hit.innerText || '').trim();
+      } else if (tries >= 12) {
+        clearInterval(timer);
+        window.__nliteLastMoreItemResult = 'miss:' + labels.slice(0, 20).join('|');
+      }
+    }, 120);
+    return 'FIRED';
   };
   window.__nliteTurnInto = function(key) {
     window.__nliteLastTurnResult = 'pending';
