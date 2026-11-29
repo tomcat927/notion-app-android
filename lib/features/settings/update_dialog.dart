@@ -81,6 +81,7 @@ Future<void> runUpdateDownload(
     await _startInstall(scaffoldMessenger, localPackage);
     return;
   }
+  if (!context.mounted) return;
 
   final progress = ValueNotifier<double>(0);
   var dialogOpen = true;
