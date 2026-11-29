@@ -64,6 +64,9 @@ class UpdateService {
   // DownloadManager.STATUS_SUCCESSFUL / STATUS_FAILED
   static const int _dmStatusSuccessful = 8;
   static const int _dmStatusFailed = 16;
+  // 已下载并校验通过的包记录：与网络无关，重试/授权返回后可直接复用。
+  static const String _readyTagKey = 'update_ready_tag';
+  static const String _readyShaKey = 'update_ready_sha';
 
   /// 直连开启时绕过系统代理（gh-proxy 可国内直连），关闭则走系统代理。
   static Future<http.Client> _updateClient({bool forceProxy = false}) async {
@@ -190,13 +193,18 @@ class UpdateService {
     UpdateInfo info,
     void Function(double progress) onProgress,
   ) async {
+    // 本地已有该版本且校验通过的包：直接复用，不再走任何网络。
+    // （授权返回、进程重启、校验值接口临时不可达时都不应重下 25MB）
+    final ready = await verifiedLocalPackage(info);
+    if (ready != null) {
+      await AppLogger.log('Update', 'reuse verified local package: ${info.tagName}');
+      onProgress(1.0);
+      return ready;
+    }
     await CacheCleanupService.cleanupStartupCaches();
     // 通知栏下载进度依赖系统 DownloadManager 通知，Android 13+ 需运行时授权。
     await ensureNotificationPermission();
-    final baseDir = await getTemporaryDirectory();
-    final updateDir = Directory(path.join(baseDir.path, 'apk_updates'));
-    await updateDir.create(recursive: true);
-    final file = File(path.join(updateDir.path, 'notion-app-update.apk'));
+    final file = await _updateFile();
 
     // Check if APK already downloaded and valid — skip re-download
     if (await file.exists() && await file.length() > 0) {
@@ -206,6 +214,7 @@ class UpdateService {
           final actualChecksum = (await _sha256(file)).toLowerCase();
           if (actualChecksum == expectedChecksum.toLowerCase()) {
             await AppLogger.log('Update', 'APK already downloaded, skipping download');
+            await _markReady(info, actualChecksum);
             onProgress(1.0);
             return file;
           } else {
@@ -301,7 +310,84 @@ class UpdateService {
       if (await file.exists()) await file.delete();
       throw Exception('SHA-256 校验失败');
     }
+    await _markReady(info, actualChecksum);
     return file;
+  }
+
+  /// 更新包落盘位置：以原生 `UpdateDownloadManager.canonicalApk()` 为准
+  /// （filesDir/apk_updates，不是 cacheDir）。放在 cache 里会被系统/MIUI
+  /// 清理器在"去设置授权"的间隙清掉，回来只能重下。旧版本留在 cache 的包
+  /// 由原生侧首次访问时自动迁移。
+  static Future<File> _updateFile() async {
+    String? nativePath;
+    try {
+      nativePath = await _installChannel.invokeMethod<String>('updatePackagePath');
+    } catch (_) {
+      // 原生不可用时退回 support 目录，路径语义与 filesDir 一致。
+    }
+
+    final file = (nativePath != null && nativePath.isNotEmpty)
+        ? File(nativePath)
+        : File(path.join(
+            (await getApplicationSupportDirectory()).path,
+            'apk_updates',
+            'notion-app-update.apk',
+          ));
+    await file.parent.create(recursive: true);
+    if (await file.exists()) return file;
+
+    try {
+      final tempDir = await getTemporaryDirectory();
+      final legacy = File(path.join(tempDir.path, 'apk_updates', 'notion-app-update.apk'));
+      if (await legacy.exists() && await legacy.length() > 0) {
+        try {
+          await legacy.rename(file.path);
+        } catch (_) {
+          await legacy.copy(file.path);
+          await legacy.delete();
+        }
+      }
+    } catch (_) {
+      // 迁移是尽力而为，失败则当作没有本地包。
+    }
+    return file;
+  }
+
+  /// 返回本地已下载且校验通过的更新包；没有/版本不符/损坏则返回 null。
+  ///
+  /// 完全不依赖网络：校验值来自上一次成功下载时落盘的记录。
+  static Future<File?> verifiedLocalPackage(UpdateInfo info) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      if (prefs.getString(_readyTagKey) != info.tagName) return null;
+      final expected = prefs.getString(_readyShaKey);
+      if (expected == null || expected.isEmpty) return null;
+
+      final file = await _updateFile();
+      if (!await file.exists() || await file.length() == 0) return null;
+
+      final actual = (await _sha256(file)).toLowerCase();
+      if (actual != expected.toLowerCase()) {
+        await AppLogger.log('Update', 'local package corrupted, clearing: ${info.tagName}');
+        await _clearReadyState(prefs);
+        return null;
+      }
+      return file;
+    } catch (error) {
+      await AppLogger.log('Update', 'verifiedLocalPackage failed: $error');
+      return null;
+    }
+  }
+
+  static Future<void> _markReady(UpdateInfo info, String sha256) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_readyTagKey, info.tagName);
+    await prefs.setString(_readyShaKey, sha256.toLowerCase());
+  }
+
+  static Future<void> _clearReadyState(SharedPreferences prefs) async {
+    await prefs.remove(_readyTagKey);
+    await prefs.remove(_readyShaKey);
   }
 
   /// 申请 Android 13+ 通知权限；返回当前是否已授权。
