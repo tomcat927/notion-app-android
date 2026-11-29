@@ -64,6 +64,10 @@
 - **日志节流会骗人**：旧代码 `local asset served` 每 200 次才打一条，冷加载通常 <200 → 看起来“只命中 1 个”；要看新代码的 `localbundle stats: hits=.. misses=.. rate=..`。
 - **部署**：`adb push` 348MB 实测 ~6s；版本目录 `versions/<ver>/{assets,assets.json,version.txt,READY}` + `active.txt`，`chown -R <app uid>`；HTML/API 仍走网络，本地只服务 `/_assets|/icons|/katex`。
 - **效果**：完整包下 `kbPeak 9–11MB → 4.0MB`、命中率 99.5%；剩余瓶颈是线上 HTML/API 的 TTFB。
+- **App 内下载别设 `Accept-Encoding: identity`**：会导致 `localeSetup-*` 大文件 **HTTP 502**、且 `relaxed` 异常高；用默认 gzip（HttpURLConnection 透明解压）。
+- **别下所有语言包**：只下当前所需 locale（zh-CN/zh-TW/en）；其它语言包在切换语言时才需要，可跳过约 170MB 并规避 502。
+- **文件域名要可回退**：`www.notion.so` 失败自动尝试 `app.notion.com`。
+- **免 root 首下实测**：6296 文件/236MB，655s；`remote update done ok=6296 failed=0`，重开页面 `hits=900/misses=3=99.7%`。
 
 ## 7. 协作与流程
 - **先读仓库已有文档**（`docs/perf-analysis/`、`docs/conversation-export-20260926.md`）再研究，避免重复造轮子。

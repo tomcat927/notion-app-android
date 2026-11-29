@@ -58,3 +58,8 @@
   - 结论：本地静态回源把冷加载流量降约 60%，命中率 99.5%；剩余瓶颈是 HTML/API 的链路 TTFB。
 - ✅ 版本升级策略（2026-11-29）：已接 `getAssetsJsonV3` 在 App 内自动下载（免 root，`RemoteBundleDownloader`），
   官方目录 `su` 复制保留为 fallback。流程/种子维护见 `docs/official-notion-re/remote-bundle-downloader.md`。
+- ✅ 免 root 自下载端到端（2026-11-29，红米，WiFi）：
+  - 干净状态（删除本地包/清退避）→ 打开笔记触发 → `remote update done ok=6296 reuse=0 relaxed=979 failed=0 elapsed=655s`；
+  - `bundle activated: 23.13.20261128.1659`，`active.txt` 落盘，目录 236MB（跳过非当前语言包）；
+  - 重开页面：`localbundle stats: hits=900 misses=3 rate=99.7%`，`kbPeak=4017KB`；页面/编辑正常。
+  - 注意：首次下载约 11 分钟（236MB/6296 文件），后续同 hash 复用 + 只下变化文件。
