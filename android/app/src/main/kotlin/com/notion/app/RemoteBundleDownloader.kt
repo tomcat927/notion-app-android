@@ -38,6 +38,9 @@ internal object RemoteBundleDownloader {
 
     private const val API_URL = "https://www.notion.so/api/v3/getAssetsJsonV3"
     private const val FILE_HOST = "https://www.notion.so"
+    private val FILE_HOSTS = listOf("https://www.notion.so", "https://app.notion.com")
+    // 只下载当前 UI 语言需要的 locale 资源；其它语言包在切换语言时才需要，跳过可省大量流量并规避服务端 502。
+    private val REQUIRED_LOCALES = setOf("zh-cn", "zh-tw", "en-us", "en-gb", "en")
 
     private const val CONNECT_TIMEOUT_MS = 20_000
     private const val READ_TIMEOUT_MS = 60_000
@@ -236,9 +239,10 @@ internal object RemoteBundleDownloader {
         }
 
         val reuse = buildReuseIndex(app)
-        val total = manifest.files.size
+        val required = manifest.files.filter { !isOptionalLocaleFile(it.path) }
+        val total = required.size
         val started = System.currentTimeMillis()
-        log("remote update start ver=$version files=$total reuse_candidates=${reuse.size}")
+        log("remote update start ver=$version files=$total (skipped_locale=${manifest.files.size - total}) reuse_candidates=${reuse.size}")
 
         val okCount = AtomicInteger()
         val reusedCount = AtomicInteger()
@@ -253,7 +257,7 @@ internal object RemoteBundleDownloader {
         }
         var terminated = false
         try {
-            for (file in manifest.files) {
+            for (file in required) {
                 pool.execute {
                     if (abort.get()) return@execute
                     val rel = file.path.trimStart('/')
@@ -364,19 +368,29 @@ internal object RemoteBundleDownloader {
     }
 
     private fun downloadWithRetries(file: RemoteFile, dest: File): FileResult {
-        val url = FILE_HOST + if (file.path.startsWith("/")) file.path else "/${file.path}"
+        val rel = if (file.path.startsWith("/")) file.path else "/${file.path}"
         var lastError: String? = null
         for (attempt in 0..MAX_RETRIES) {
-            try {
-                val result = fetchOnce(url, dest, file)
-                if (result != FileResult.FAILED) return result
-            } catch (e: Exception) {
-                lastError = e.message ?: e.toString()
-                log("download attempt ${attempt + 1} failed: ${file.path} $e")
+            for (host in FILE_HOSTS) {
+                try {
+                    val result = fetchOnce(host + rel, dest, file)
+                    if (result != FileResult.FAILED) return result
+                } catch (e: Exception) {
+                    lastError = e.message ?: e.toString()
+                    log("download attempt ${attempt + 1} failed: ${file.path}@${host} $e")
+                }
             }
         }
         log("download give up: ${file.path} last=$lastError")
         return FileResult.FAILED
+    }
+
+    /** localeSetup-xx / index-xx 是否为当前语言需要的文件；非必需语言返回 true（跳过下载）。 */
+    private fun isOptionalLocaleFile(path: String): Boolean {
+        val m = Regex("/(?:localeSetup|index)-([A-Za-z]{2}(?:-[A-Za-z]{2})?)[-.]").find(path) ?: return false
+        val locale = m.groupValues[1].lowercase()
+        if (locale == "pseudo") return true
+        return locale !in REQUIRED_LOCALES
     }
 
     /** 单次 GET：写 `.part` 临时文件并同时算 md5；size+md5 精确匹配→OK，否则 200 且非空→RELAXED。 */
@@ -394,7 +408,6 @@ internal object RemoteBundleDownloader {
             readTimeout = READ_TIMEOUT_MS
             instanceFollowRedirects = true
             setRequestProperty("User-Agent", UA)
-            setRequestProperty("Accept-Encoding", "identity")
         }
         try {
             code = conn.responseCode
