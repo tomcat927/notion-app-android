@@ -56,6 +56,15 @@
 - **本地回源只拦静态资源**（`/_assets/**`、`/icons/**`、`/katex/**`），**HTML/API 必须走网络**（否则丢 preload/CSRF/CSP/SRI/bridge 版本协商）；缺失自动回退（软失败）。
 - **官方升级**：hash 全变，需按 `version.txt` 重新复制；不要在仓库分发官方资源（仅个人设备本地复制）。
 
+## 8. 官方资源包 / 本地回源（2026-11-29 新增）
+- **不要以为“官方 App 会自己更新资源包”**：`AssetManagerPeriodicSyncWorker` 平时不跑；手动 `cmd jobscheduler run -f notion.id <job>` 可触发，但实测只下 **906/6334** 文件（不完整），且 `version.json` 不会立刻切 active。
+- **完整包用公开接口拿**：`POST https://www.notion.so/api/v3/getAssetsJsonV3`，体 `{"hash":"<当前hash>","latestMigrationVersion":134}`（匿名可 200）；`{}`=无更新；返回 manifest 后逐文件 `GET https://www.notion.so<path>`，资源公开可下。
+- **个性化文件不能按 manifest 的 md5/size 校验**：`localeSetup-*`、`index-*.html` 等按语言/会话生成，服务端返回体与 manifest 的 md5/size 不一致（实测 1017 个）；对这些放宽为“200 且非空”即可，仍能正常工作。
+- **Service Worker 不是低命中原因**：清掉 SW 缓存后仍 hits=2/misses=375；真正原因是**包只有 906 文件**；补全 6334 文件后 `hits=397 misses=2 rate=99.5%`。
+- **日志节流会骗人**：旧代码 `local asset served` 每 200 次才打一条，冷加载通常 <200 → 看起来“只命中 1 个”；要看新代码的 `localbundle stats: hits=.. misses=.. rate=..`。
+- **部署**：`adb push` 348MB 实测 ~6s；版本目录 `versions/<ver>/{assets,assets.json,version.txt,READY}` + `active.txt`，`chown -R <app uid>`；HTML/API 仍走网络，本地只服务 `/_assets|/icons|/katex`。
+- **效果**：完整包下 `kbPeak 9–11MB → 4.0MB`、命中率 99.5%；剩余瓶颈是线上 HTML/API 的 TTFB。
+
 ## 7. 协作与流程
 - **先读仓库已有文档**（`docs/perf-analysis/`、`docs/conversation-export-20260926.md`）再研究，避免重复造轮子。
 - **必须起构建 watcher**；长耗时命令不要用 shell 死等，转后台并记录 PID。
