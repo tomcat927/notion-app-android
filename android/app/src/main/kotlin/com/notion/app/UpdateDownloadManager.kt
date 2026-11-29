@@ -34,27 +34,8 @@ internal object UpdateDownloadManager {
     private const val FLUTTER_PREFS = "FlutterSharedPreferences"
     private const val FLUTTER_KEY_NOTIFICATION = "flutter.update_notification"
 
-    /**
-     * 更新包最终落盘位置。放在 filesDir 而不是 cacheDir：cache 会被系统/MIUI
-     * 清理器在"去设置授权"的间隙清掉，回来只能重下 25MB。
-     * 旧版本留在 cache 的包首次访问时自动迁移过来。
-     */
-    internal fun canonicalApk(context: Context): File {
-        val target = File(File(context.filesDir, "apk_updates"), "notion-app-update.apk")
-        if (target.exists()) return target
-        val legacy = File(File(context.cacheDir, "apk_updates"), "notion-app-update.apk")
-        if (legacy.exists()) {
-            try {
-                target.parentFile?.mkdirs()
-                if (legacy.renameTo(target)) return target
-                legacy.copyTo(target, overwrite = true)
-                legacy.delete()
-            } catch (_: Exception) {
-                // 迁移失败：按目标路径继续，必要时重新下载。
-            }
-        }
-        return target
-    }
+    internal fun canonicalApk(context: Context): File =
+        File(File(context.cacheDir, "apk_updates"), "notion-app-update.apk")
 
     internal fun isTrackedDownload(context: Context, downloadId: Long): Boolean {
         if (downloadId <= 0) return false
@@ -194,12 +175,7 @@ internal object UpdateDownloadManager {
                 partFile.copyTo(target, overwrite = true)
                 partFile.delete()
             }
-            prefs.edit()
-                .putString(KEY_VERIFIED_SHA256, actual)
-                // 任务已完成并落盘：清掉下载器记录，避免下次 enqueue 复用已删除的 id。
-                .remove(KEY_DOWNLOAD_ID)
-                .remove(KEY_DOWNLOAD_URL)
-                .apply()
+            prefs.edit().putString(KEY_VERIFIED_SHA256, actual).apply()
             try {
                 dm.remove(downloadId)
             } catch (_: Exception) {

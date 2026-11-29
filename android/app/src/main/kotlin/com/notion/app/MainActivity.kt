@@ -156,9 +156,6 @@ class MainActivity : FlutterActivity() {
                     "enqueueUpdateDownload" -> enqueueUpdateDownload(call, result)
                     "queryUpdateDownload" -> queryUpdateDownload(call, result)
                     "processUpdateDownload" -> processUpdateDownload(call, result)
-                    "updatePackagePath" -> {
-                        result.success(UpdateDownloadManager.canonicalApk(this).absolutePath)
-                    }
                     "ensureNotificationPermission" -> {
                         result.success(ensureNotificationPermission())
                     }
@@ -927,17 +924,17 @@ class MainActivity : FlutterActivity() {
     }
 
     private fun installPendingUpdate() {
-        val apkFile = UpdateDownloadManager.canonicalApk(this)
+        val apkFile = File(cacheDir, "apk_updates/notion-app-update.apk")
         if (!apkFile.exists()) return
-        if (!hasInstallPermission()) {
-            rememberPendingInstall(apkFile)
-            openInstallPermissionSettings()
-            return
-        }
         try {
-            startApkInstaller(apkFile)
-        } catch (_: Exception) {
-        }
+            val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", apkFile)
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            startActivity(intent)
+        } catch (_: Exception) {}
     }
 
     private fun installUpdate(path: String?, result: MethodChannel.Result) {
@@ -952,90 +949,36 @@ class MainActivity : FlutterActivity() {
             return
         }
 
-        if (!hasInstallPermission()) {
-            rememberPendingInstall(apkFile)
-            if (openInstallPermissionSettings()) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            !packageManager.canRequestPackageInstalls()
+        ) {
+            try {
+                startActivity(
+                    Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES)
+                        .setData(Uri.parse("package:$packageName")),
+                )
                 result.error("permission_required", "需要允许安装未知应用", null)
-            } else {
+            } catch (_: ActivityNotFoundException) {
                 result.error("permission_unavailable", "设备不支持安装权限设置入口", null)
             }
             return
         }
 
         try {
-            startApkInstaller(apkFile)
+            val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", apkFile)
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            startActivity(intent)
             result.success(true)
         } catch (error: Exception) {
             result.error("install_failed", error.message ?: "无法启动安装器", null)
         }
     }
 
-    private val installStatePrefs by lazy {
-        getSharedPreferences("update_install_state", MODE_PRIVATE)
-    }
-    private var resumeInstallScheduled = false
-
-    private fun hasInstallPermission(): Boolean =
-        Build.VERSION.SDK_INT < Build.VERSION_CODES.O || packageManager.canRequestPackageInstalls()
-
-    /** 记下"待安装"的包，等用户从系统设置页返回时自动续装。 */
-    private fun rememberPendingInstall(file: File) {
-        installStatePrefs.edit()
-            .putString(KEY_PENDING_INSTALL_PATH, file.absolutePath)
-            .apply()
-    }
-
-    private fun clearPendingInstall() {
-        installStatePrefs.edit().remove(KEY_PENDING_INSTALL_PATH).apply()
-    }
-
-    private fun openInstallPermissionSettings(): Boolean = try {
-        startActivity(
-            Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES)
-                .setData(Uri.parse("package:$packageName")),
-        )
-        true
-    } catch (_: ActivityNotFoundException) {
-        false
-    }
-
-    private fun startApkInstaller(apkFile: File) {
-        val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", apkFile)
-        val intent = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(uri, "application/vnd.android.package-archive")
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
-        startActivity(intent)
-    }
-
-    override fun onResume() {
-        super.onResume()
-        resumePendingInstallIfAllowed()
-    }
-
-    /** 用户去"安装未知应用"设置页授权后回到 App，自动继续安装，不必再点检测更新。 */
-    private fun resumePendingInstallIfAllowed() {
-        val path = installStatePrefs.getString(KEY_PENDING_INSTALL_PATH, null) ?: return
-        if (!hasInstallPermission() || resumeInstallScheduled) return
-        val file = File(path)
-        if (!file.isFile) {
-            clearPendingInstall()
-            return
-        }
-        clearPendingInstall()
-        resumeInstallScheduled = true
-        Handler(Looper.getMainLooper()).postDelayed({
-            resumeInstallScheduled = false
-            try {
-                startApkInstaller(file)
-            } catch (_: Exception) {
-            }
-        }, 500)
-    }
-
     companion object {
-        private const val KEY_PENDING_INSTALL_PATH = "pending_install_path"
         private const val MAX_NATIVE_CRASH_LOG_BYTES = 256 * 1024
         private const val MAX_TRACE_CHARS = 40_000
         private const val NOTIFICATION_PERMISSION_REQUEST = 4102
