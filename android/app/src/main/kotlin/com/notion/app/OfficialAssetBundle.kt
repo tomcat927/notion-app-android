@@ -22,8 +22,11 @@ import java.util.concurrent.atomic.AtomicBoolean
  */
 internal object OfficialAssetBundle {
 
-    private const val OFFICIAL_PKG = "notion.id"
-    private const val ROOT_DIR_NAME = "notion_official_assets"
+    private fun log(message: String) {
+        BrowserWebViewHolder.writeBrowserLog("localbundle: $message")
+    }
+
+    private const val OFFICIAL_PKG = "notion.id"    private const val ROOT_DIR_NAME = "notion_official_assets"
     private const val VERSION_FILE = "version.txt"
 
     @Volatile
@@ -55,16 +58,16 @@ internal object OfficialAssetBundle {
     fun ensureCopied(context: Context) {
         val root = officialRoot(context)
         if (File(root, VERSION_FILE).isFile && File(root, "assets").isDirectory) {
-            writeBrowserLog("local bundle ready: ${File(root, VERSION_FILE).readText().trim()}")
+            log("local bundle ready: ${File(root, VERSION_FILE).readText().trim()}")
             return
         }
         if (!copyStarted.compareAndSet(false, true)) return
         Thread {
             val ok = runCatching { copyFromOfficial(context) }.getOrElse { e ->
-                writeBrowserLog("local bundle copy failed: $e")
+                log("local bundle copy failed: $e")
                 false
             }
-            writeBrowserLog("local bundle copy result=$ok")
+            log("local bundle copy result=$ok")
         }.start()
     }
 
@@ -89,7 +92,7 @@ internal object OfficialAssetBundle {
         val proc = ProcessBuilder("su", "-c", script).redirectErrorStream(true).start()
         val output = proc.inputStream.bufferedReader().readText()
         val code = proc.waitFor()
-        writeBrowserLog("local bundle copy exit=$code out=${output.take(400)}")
+        log("local bundle copy exit=$code out=${output.take(400)}")
         return code == 0 && File(dest, "assets").isDirectory
     }
 
@@ -120,8 +123,8 @@ internal object OfficialAssetBundle {
             }
             rootDir = root
             loaded = true
-            writeBrowserLog("local bundle loaded: entry=$entryHtmlPath headers=${contentTypeByPath.size}")
-        }.onFailure { writeBrowserLog("local bundle load failed: $it") }
+            log("local bundle loaded: entry=$entryHtmlPath headers=${contentTypeByPath.size}")
+        }.onFailure { log("local bundle load failed: $it") }
     }
 
     private fun contentTypeFor(path: String): String {
