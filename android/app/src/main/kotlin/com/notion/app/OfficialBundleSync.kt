@@ -230,6 +230,47 @@ internal object OfficialBundleSync {
         return CopyOutcome(true, "ok")
     }
 
+    /**
+     * 把一个**外部已构建好**的 staging 目录（如 [RemoteBundleDownloader] 下载产物）校验后原子切换为 active。
+     *
+     * 与 [copyVersion] 尾段逻辑一致：app uid 侧抽样验证 → staging 改名成正式目录 →
+     * 写 `active.txt.new` 再 rename → 清理旧版本。失败时清理 staging 并返回原因。
+     * 注意：调用前 staging 里必须已写好 `assets/`、`assets.json`、`version.txt`、`READY`。
+     */
+    fun activateStaging(context: Context, version: String, stage: File): CopyOutcome {
+        if (!isValidVersion(version)) return CopyOutcome(false, "invalid version: $version")
+
+        val verifyError = verifyBundle(stage, version)
+        if (verifyError != null) {
+            cleanupStaging(stage)
+            return CopyOutcome(false, "verify failed: $verifyError")
+        }
+
+        val finalDir = versionDir(context, version)
+        if (finalDir.exists() && !finalDir.deleteRecursively()) {
+            cleanupStaging(stage)
+            return CopyOutcome(false, "cannot remove old ${finalDir.absolutePath}")
+        }
+        if (!stage.renameTo(finalDir)) {
+            cleanupStaging(stage)
+            finalDir.deleteRecursively()
+            return CopyOutcome(false, "staging rename failed")
+        }
+
+        val activeNew = File(rootDir(context), "$ACTIVE_FILE.new")
+        activeNew.writeText("$version\n")
+        val active = File(rootDir(context), ACTIVE_FILE)
+        if (!activeNew.renameTo(active)) {
+            activeNew.delete()
+            finalDir.deleteRecursively()
+            return CopyOutcome(false, "active.txt switch failed")
+        }
+
+        pruneOldVersions(context, version)
+        log("bundle activated: $version")
+        return CopyOutcome(true, "ok")
+    }
+
     private fun buildCopyScript(
         version: String,
         versionsDir: File,
@@ -396,7 +437,8 @@ internal object OfficialBundleSync {
             }
         }
         for (file in dirs) {
-            if (file.name.startsWith(".staging-")) {
+            // 兼容两种 staging 命名：旧 su 复制 `.staging-<ver>`、远程下载 `<ver>.staging`
+            if (file.name.startsWith(".staging-") || file.name.endsWith(".staging")) {
                 runCatching { file.deleteRecursively() }
             }
         }

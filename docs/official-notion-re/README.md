@@ -56,4 +56,5 @@
   - 完整包：用上述 API 拉 manifest（23.13.20261128.1659 / 6334 files），PC 并发下载（`localeSetup-*`/`index-*.html` 个性化文件 md5/size 不符 → 放宽校验接受 200）；`adb push` 348MB 约 6s。
   - 红米实测：`localbundle stats: ver=23.13.20261128.1659 hits=397 misses=2 rate=99.5%`；探针 `kbPeak=4044KB`（此前 9–11MB）、`loadFirstMs=12472`、`rcPeak=925`；页面渲染与行内编辑正常。
   - 结论：本地静态回源把冷加载流量降约 60%，命中率 99.5%；剩余瓶颈是 HTML/API 的链路 TTFB。
-- ⏳ 版本升级策略：已实测可由接口自动获取；代码侧需接 `getAssetsJsonV3` 拉取（或依赖官方 App 同步后复制）。
+- ✅ 版本升级策略（2026-11-29）：已接 `getAssetsJsonV3` 在 App 内自动下载（免 root，`RemoteBundleDownloader`），
+  官方目录 `su` 复制保留为 fallback。流程/种子维护见 `docs/official-notion-re/remote-bundle-downloader.md`。

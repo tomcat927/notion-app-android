@@ -119,6 +119,69 @@ internal object OfficialAssetBundle {
     private fun refreshNow(context: Context, prefs: SharedPreferences, forceRefresh: Boolean) {
         val now = System.currentTimeMillis()
         val active = OfficialBundleSync.resolveActive(context)
+
+        // 主路径：App 自己向官方接口查版本并 HTTP 下载（免 root）。
+        val remote = try {
+            RemoteBundleDownloader.checkForUpdate(context)
+        } catch (t: Throwable) {
+            // 接口失败 / 无网 → 回退官方目录 su 复制
+            log("remote check failed, fallback to official copy: $t")
+            fallbackCopyOfficial(context, prefs, now, forceRefresh, active)
+            return
+        }
+
+        if (remote != null) {
+            if (active != null &&
+                OfficialBundleSync.compareVersions(active.version, remote.version) > 0
+            ) {
+                // 接口给了更旧的一代（官方回滚）：保留我们更新的一代，别用旧包覆盖
+                log("keep newer local bundle: local=${active.version} remote=${remote.version}")
+                recordSuccess(prefs, now, active.version)
+                return
+            }
+            if (active != null && !active.legacy &&
+                OfficialBundleSync.compareVersions(active.version, remote.version) == 0
+            ) {
+                // 同版本号已在本地（新布局），不重复下载，避免删除正在服务的 active 目录
+                log("remote manifest same as active: ${active.version}")
+                recordSuccess(prefs, now, active.version)
+                return
+            }
+            log(
+                "remote update available: active=${active?.version ?: "none"} " +
+                    "remote=${remote.version} force=$forceRefresh"
+            )
+            val outcome = RemoteBundleDownloader.download(context, remote)
+            if (outcome.ok) {
+                recordSuccess(prefs, now, remote.version)
+                // 下载完成只准备 pending，实际切 snapshot 等 onPageFinished / 下次 obtain
+                loadPendingSnapshot(context)
+                return
+            }
+            log("remote download failed, fallback to official copy: ${outcome.reason}")
+            fallbackCopyOfficial(context, prefs, now, forceRefresh, active)
+            return
+        }
+
+        // 接口明确「无更新」
+        if (active != null) {
+            log("remote up to date: ${active.version}")
+            recordSuccess(prefs, now, active.version)
+            return
+        }
+        // 既没有本地包、接口又没给 manifest：回退官方目录复制
+        log("no local bundle and no remote manifest, fallback to official copy")
+        fallbackCopyOfficial(context, prefs, now, forceRefresh, active)
+    }
+
+    /** Fallback：从官方 App 的 app_assetManager 目录用 su 复制（原逻辑，保留）。 */
+    private fun fallbackCopyOfficial(
+        context: Context,
+        prefs: SharedPreferences,
+        now: Long,
+        forceRefresh: Boolean,
+        active: ActiveBundle?,
+    ) {
         val officialVersion = OfficialBundleSync.probeVersion(context)
         if (officialVersion == null) {
             recordFailure(prefs, now, "official version probe failed")
@@ -134,14 +197,14 @@ internal object OfficialAssetBundle {
                 return
             }
             if (cmp == 0 && !active.legacy) {
-                log("bundle up to date: $officialVersion")
+                log("bundle up to date (official copy): $officialVersion")
                 recordSuccess(prefs, now, officialVersion)
                 return
             }
         }
 
         log(
-            "refreshing bundle: active=${active?.version ?: "none"} " +
+            "refreshing bundle from official dir: active=${active?.version ?: "none"} " +
                 "official=$officialVersion force=$forceRefresh"
         )
         val outcome = OfficialBundleSync.copyVersion(context, officialVersion)
