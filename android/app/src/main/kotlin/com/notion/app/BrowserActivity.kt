@@ -506,6 +506,18 @@ class BrowserActivity : Activity() {
             },
             editorButtonParams(),
         )
+        bar.addView(
+            createEditorButton("评论", "评论") {
+                exitTurnIntoThen(true) { runWebAction("comment", "comment") }
+            },
+            editorButtonParams(),
+        )
+        bar.addView(
+            createEditorButton("@", "提及") {
+                exitTurnIntoThen(true) { runWebAction("mention", "mention") }
+            },
+            editorButtonParams(),
+        )
         // Aa：展开/收起第二排字体格式（复刻官方 Aa 面板）；与转换互斥。
         bar.addView(
             createEditorButton("Aa", "字体格式") {
@@ -616,12 +628,12 @@ class BrowserActivity : Activity() {
             Triple("h1", R.drawable.ic_nb_h1, "标题 1"),
             Triple("h2", R.drawable.ic_nb_h2, "标题 2"),
             Triple("h3", R.drawable.ic_nb_h3, "标题 3"),
+            Triple("h4", R.drawable.ic_nb_h4, "标题 4"),
             Triple("bullet", R.drawable.ic_nb_bullet, "项目符号"),
             Triple("number", R.drawable.ic_nb_number, "编号"),
             Triple("todo", R.drawable.ic_nb_todo, "待办"),
             Triple("toggle", R.drawable.ic_nb_toggle, "折叠"),
             Triple("quote", R.drawable.ic_nb_quote, "引用"),
-            Triple("divider", R.drawable.ic_nb_divider, "分割线"),
             Triple("code", R.drawable.ic_nb_code, "代码"),
             Triple("page", R.drawable.ic_nb_page, "页面"),
             Triple("callout", R.drawable.ic_nb_callout, "标注"),
@@ -1649,6 +1661,7 @@ class BrowserActivity : Activity() {
     h1: ['标题 1', '标题1', 'heading 1'],
     h2: ['标题 2', '标题2', 'heading 2'],
     h3: ['标题 3', '标题3', 'heading 3'],
+    h4: ['标题 4', '标题4', 'heading 4'],
     bullet: ['项目符号列表', '项目符号', '无序列表', 'bulleted list'],
     number: ['编号列表', '编号', '数字列表', 'numbered list'],
     todo: ['待办事项', '待办列表', '待办', 'to-do list', 'todo'],
