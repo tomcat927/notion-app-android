@@ -100,6 +100,7 @@ lib/
 ## 文档
 
 - **回归验证手册**：`docs/regression-checklist.md` —— 编辑工具栏功能回归、转换/公式块坑、设备自动化坑、性能基线复测步骤。
+- **编辑器形态决策（ADR）**：`docs/editor-mode-decision.md` —— 为何保留 Notion WebView 行内编辑、只读渲染/混合模式为何否决。
 - 性能排查：`docs/perf-analysis/`（`HANDOFF.md`、冷/热 × 代理 A/B、返回栈 bug 等）。
 - 需求 / 设计：`docs/REQUIREMENTS.md`、`docs/DESIGN.md`。
 
