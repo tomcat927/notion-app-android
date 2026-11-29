@@ -506,20 +506,6 @@ class BrowserActivity : Activity() {
             },
             editorButtonParams(),
         )
-        bar.addView(
-            createEditorButton("评论", "评论") {
-                // 网页动作栏里「评论」是无文字图标，按 label 找不到；走「更多」菜单里的「评论」项。
-                exitTurnIntoThen(true) { runMoreItem("评论") }
-            },
-            editorButtonParams(),
-        )
-        bar.addView(
-            createEditorButton("@", "提及") {
-                // 直接向编辑器发送 '@' 键，触发 Notion 的提及菜单（网页提及按钮也是无文字图标）。
-                exitTurnIntoThen(false) { sendCharKey(KeyEvent.KEYCODE_AT) }
-            },
-            editorButtonParams(),
-        )
         // Aa：展开/收起第二排字体格式（复刻官方 Aa 面板）；与转换互斥。
         bar.addView(
             createEditorButton("Aa", "字体格式") {
