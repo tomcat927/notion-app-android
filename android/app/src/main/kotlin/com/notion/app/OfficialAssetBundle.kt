@@ -17,8 +17,9 @@ import java.util.concurrent.atomic.AtomicBoolean
  * assets.json（entry/localeHtml/files）与 headers.json（path→content-type/etag）。
  *
  * 本对象在获得 root 的前提下把这份资源复制到我们 App 的 filesDir，然后在
- * WebViewClient.shouldInterceptRequest 里把 `app.notion.com` 的静态资源与
- * 页面入口 HTML 改为本地返回；API 请求仍走网络。这样冷启动不再下载整包 JS。
+ * WebViewClient.shouldInterceptRequest 里只把 `app.notion.com` 的静态资源
+ * （/_assets、/icons、/katex）改为本地返回；HTML 与 API 一律走网络（保留
+ * 服务端 preload/CSRF/CSP/SRI 与 bridge 版本协商）。缺失自动回退网络。
  */
 internal object OfficialAssetBundle {
 
@@ -26,7 +27,8 @@ internal object OfficialAssetBundle {
         BrowserWebViewHolder.writeBrowserLog("localbundle: $message")
     }
 
-    private const val OFFICIAL_PKG = "notion.id"    private const val ROOT_DIR_NAME = "notion_official_assets"
+    private const val OFFICIAL_PKG = "notion.id"
+    private const val ROOT_DIR_NAME = "notion_official_assets"
     private const val VERSION_FILE = "version.txt"
 
     @Volatile
