@@ -55,6 +55,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   static const int _initialViewDetailCount = 8;
   static const int _viewDetailBatchSize = 5;
 
+  // 无标题页面（空标题）的占位文案与颜色，对齐官网 Notion：
+  // 官网对空标题页显示“新页面”，集合行实测灰色为 rgb(161,158,153)（#A19E99）。
+  static const String _untitledPageLabel = '新页面';
+  static const Color _untitledPlaceholderLight = Color(0xFFA19E99);
+  static const Color _untitledPlaceholderDark = Color(0xFF8A8A87);
+
   int _currentNavIndex = 0;
   bool _loading = true;
   bool _loadingMore = false;
@@ -1229,21 +1235,29 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     }
   }
 
-  String _pageTitle(Map<String, dynamic> page) {
+  /// 返回去空白后的真实标题；没有标题（含纯空白）返回 null。
+  String? _rawPageTitle(Map<String, dynamic> page) {
     try {
       final props = page['properties'] as Map<String, dynamic>? ?? {};
       for (final entry in props.entries) {
         final value = entry.value as Map<String, dynamic>?;
         if (value?['type'] == 'title') {
           final titleList = value?['title'] as List? ?? [];
-          if (titleList.isNotEmpty) {
-            return titleList.map((t) => t['plain_text'] ?? '').join('');
-          }
+          final text = titleList
+              .map((t) => t is Map ? (t['plain_text']?.toString() ?? '') : '')
+              .join()
+              .trim();
+          return text.isEmpty ? null : text;
         }
       }
     } catch (_) {}
-    return page['id']?.toString().substring(0, 8) ?? '无标题';
+    return null;
   }
+
+  /// 用于 AppBar / 浏览器标题 / 编辑器 / 最近页缓存等处的展示标题。
+  /// 无标题时与官网一致显示“新页面”，不再回退到页面 ID 前缀。
+  String _pageTitle(Map<String, dynamic> page) =>
+      _rawPageTitle(page) ?? _untitledPageLabel;
 
   Future<void> _refreshVisiblePage(
     String pageId, {
@@ -2219,13 +2233,18 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   Widget _buildPageListTile(Map<String, dynamic> page) {
     final pageId = _normalizePageId(page['id']?.toString());
+    final rawTitle = _rawPageTitle(page);
+    final placeholderColor = Theme.of(context).brightness == Brightness.dark
+        ? _untitledPlaceholderDark
+        : _untitledPlaceholderLight;
     return ListTile(
       key: _pageRowKey(pageId),
       contentPadding: const EdgeInsets.symmetric(horizontal: 16),
       title: Text(
-        _pageTitle(page),
+        rawTitle ?? _untitledPageLabel,
         maxLines: 1,
         overflow: TextOverflow.ellipsis,
+        style: rawTitle == null ? TextStyle(color: placeholderColor) : null,
       ),
       subtitle: Text(
         _searchActive && _searchScope == 'all'
