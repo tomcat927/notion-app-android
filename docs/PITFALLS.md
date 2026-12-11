@@ -74,3 +74,6 @@
 - **必须起构建 watcher**；长耗时命令不要用 shell 死等，转后台并记录 PID。
 - **高耗时/高风险操作先让对抗审查 agent 批判**（本次审查直接否决了"拦截 HTML"，改为静态 only）。
 - **结论要有端到端证据**：日志关键字 + API 复核（如块类型）+ 视觉截图，三者缺一不可。
+- **卸载重装是不可逆高风险操作**：本 App 的登录 token 虽是明文存 `FlutterSharedPreferences.xml`（`flutter.notion_token`），但 `FlutterSecureStorage.xml`/`FlutterSecureKeyStorage.xml` 与 Android Keystore 绑定；`pm uninstall` 会销毁 Keystore 条目，重装后 uid 变化（本例 10400→10404），旧 `FlutterSecureStorage.xml` 解密失败 → Dart `main()` 在 `runApp()` 前抛异常 → **全白屏且 Flutter UI 树无子节点**（`uiautomator dump` 只有空 FrameLayout）。卸载前必须先 `tar` 备份 `/data/data/<pkg>` 并取得用户明确授权。
+- **白屏修复（保留数据）**：把 `shared_prefs/FlutterSecureStorage.xml`、`FlutterSecureKeyStorage.xml` 改名（不要删）为 `*.stale`，重启后 App 恢复正常、登录态由明文 token 恢复；WebView Cookie（`app_webview/Default/Cookies`）实测仍有效，页面内容与图片可正常渲染。
+- **锁屏时 `adb install`/`am start` 会卡住或产生异常包状态**：安装/启动前先确认 `topResumedActivity` 不是 Keyguard，且设备已解锁。
