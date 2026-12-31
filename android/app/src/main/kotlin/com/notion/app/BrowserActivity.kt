@@ -2207,6 +2207,32 @@ class BrowserActivity : Activity() {
 (() => {
   const PANEL_ID = 'notion-native-outline';
   const BUTTON_ID = 'notion-outline-toggle';
+
+  // 重复注入护栏：SPA 二次导航后 onPageFinished 会再次触发本脚本。
+  // 注册表（已收集标题/扫掠进度）必须保留——整段重置会让遮罩下辛苦
+  // 收齐的大纲清零，用户点开大纲又得重新扫掠一遍（可见跳动）。
+  // 只需补装可能随 DOM 重建丢失的按钮并重挂观察器，旧闭包仍持有旧状态。
+  if (window.__nliteOutlineState) {
+    const btn = document.getElementById(BUTTON_ID);
+    if (!btn && document.body) {
+      const button = document.createElement('button');
+      button.id = BUTTON_ID;
+      button.type = 'button';
+      button.textContent = '大纲';
+      button.style.cssText = 'position:fixed;right:16px;bottom:20px;width:72px;height:40px;border:1px solid #d1d5db;border-radius:10px;background:#fff;color:#111827;font-size:13px;font-family:sans-serif;box-shadow:0 2px 8px rgba(0,0,0,.16);z-index:2147483647;display:none';
+      button.addEventListener('click', event => {
+        event.stopPropagation();
+        if (window.__notionToggleOutline) window.__notionToggleOutline();
+      });
+      document.body.appendChild(button);
+    }
+    if (window.__notionOutlineObserver && document.body) {
+      window.__notionOutlineObserver.disconnect();
+      window.__notionOutlineObserver.observe(document.body, {childList: true, subtree: true});
+    }
+    return;
+  }
+
   const EDGE = 12;
   const BUTTON_H = 40;
 
