@@ -1182,6 +1182,15 @@ class BrowserActivity : Activity() {
     private var lastRenderedHeight = -1
 
     /**
+     * 遮罩撤除即触发大纲自动收集：页面渲染稳定时用户尚未开始阅读/滚动，
+     * 此时后台扫掠的视觉干扰最小；收集完成后点「大纲」秒出完整列表。
+     * 脚本未装好/页面无大纲时为 no-op；用户一旦触摸页面即终止收集。
+     */
+    private fun triggerOutlineAutoSweep(view: WebView) {
+        view.evaluateJavascript("window.__nliteAutoSweep && window.__nliteAutoSweep();", null)
+    }
+
+    /**
      * 轮询确认目标笔记已被 SPA 渲染且布局稳定，才撤掉加载遮罩。
      *
      * 判据：`location.pathname` 包含目标 pageId（与 urlMatchesLoadingPage 同口径）
@@ -1200,6 +1209,7 @@ class BrowserActivity : Activity() {
             // 没有目标 pageId 可判定（异常路径）：保持旧行为，直接撤遮罩。
             browserLoadingOverlay.visibility = View.GONE
             progressBar.visibility = View.GONE
+            triggerOutlineAutoSweep(view)
             return
         }
         revealProbeGeneration += 1
@@ -1243,6 +1253,7 @@ class BrowserActivity : Activity() {
                         writeBrowserLog("render probe gen=$generation timeout, reveal anyway")
                         browserLoadingOverlay.visibility = View.GONE
                         progressBar.visibility = View.GONE
+                        triggerOutlineAutoSweep(view)
                     } else {
                         view.postDelayed({ probe() }, RENDER_REVEAL_POLL_INTERVAL_MS)
                     }
@@ -1262,6 +1273,7 @@ class BrowserActivity : Activity() {
                     )
                     browserLoadingOverlay.visibility = View.GONE
                     progressBar.visibility = View.GONE
+                    triggerOutlineAutoSweep(view)
                 } else {
                     writeBrowserLog(
                         "render probe gen=$generation waiting stable: height=$height last=$lastRenderedHeight",
@@ -2232,6 +2244,8 @@ class BrowserActivity : Activity() {
   };
 
   const cancelSweep = restore => {
+    const chip = document.getElementById('notion-outline-sweep-chip');
+    if (chip) chip.remove();
     if (state.sweepTouchListener) {
       document.removeEventListener('touchstart', state.sweepTouchListener);
       state.sweepTouchListener = null;
@@ -2291,13 +2305,28 @@ class BrowserActivity : Activity() {
     jumpTimer = setTimeout(poll, 150);
   };
 
-  // 滚动扫掠：一步步滚到底部逼 SPA 加载全部区块，沿途 scanDom 增量登记；
-  // 高度与 scrollTop 连续两轮不动视为到底，结束后恢复原滚动位置。
+  const ensureSweepChip = () => {
+    let chip = document.getElementById('notion-outline-sweep-chip');
+    if (!chip) {
+      chip = document.createElement('div');
+      chip.id = 'notion-outline-sweep-chip';
+      chip.style.cssText = 'position:fixed;top:14px;right:16px;z-index:2147483647;background:rgba(17,24,39,.85);color:#fff;font-size:12px;font-family:sans-serif;padding:6px 12px;border-radius:999px;pointer-events:none';
+      chip.textContent = '正在收集大纲…';
+      if (document.body) document.body.appendChild(chip);
+    }
+    return chip;
+  };
+
+  // 滚动扫掠：大步幅（3 视口/步）快速滚到底部逼 SPA 加载全部区块，沿途
+  // scanDom 增量登记；高度与 scrollTop 连续两轮不动视为到底，结束后瞬间
+  // 恢复原滚动位置。步幅小跳变多（用户感知"页面一直跳"），步幅大则整个
+  // 收集在 2~3s 内完成，只闪几下。
   const sweep = onProgress => {
     if (state.swept || state.sweeping) return;
     const sc0 = getScroller();
     if (!sc0) { state.swept = true; return; }
     state.sweeping = true;
+    ensureSweepChip();
     const token = ++state.sweepToken;
     state.savedTop = sc0.top();
     const startedAt = Date.now();
@@ -2326,7 +2355,7 @@ class BrowserActivity : Activity() {
       if (!sc) { finish(false); return; }
       const prevTop = sc.top();
       const prevH = sc.max();
-      sc.setTop(prevTop + sc.height() * 0.85);
+      sc.setTop(prevTop + sc.height() * 3);
       setTimeout(() => {
         if (token !== state.sweepToken) return;
         steps++;
@@ -2499,6 +2528,8 @@ class BrowserActivity : Activity() {
 
   window.__notionToggleOutline = toggleOutline;
   window.__notionCloseOutline = closeOutline;
+  // 渲染探针确认内容稳定后由原生调用：自动后台收集大纲，点开大纲即秒出完整列表
+  window.__nliteAutoSweep = () => { sweep(null); };
 
   resetForPage(location.pathname);
   ensureButton();
