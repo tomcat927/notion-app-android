@@ -2245,6 +2245,14 @@ class BrowserActivity : Activity() {
     }
   };
 
+  const resetForPage = path => {
+    cancelSweep(false);
+    state.path = path;
+    state.entries = [];
+    state.byKey = {};
+    state.swept = false;
+  };
+
   let jumpTimer = null;
   const jumpToEntry = entry => {
     // 跳转优先于后台扫掠，避免两者滚动互相打架（不恢复扫掠前的位置）
