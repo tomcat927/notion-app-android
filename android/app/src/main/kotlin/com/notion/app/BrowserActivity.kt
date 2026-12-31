@@ -990,12 +990,69 @@ class BrowserActivity : Activity() {
                         "}catch(e){return 'ERR:'+e}})()"
                     view.evaluateJavascript(js) { r ->
                         writeBrowserLog("editor toolbar [image] paste -> $r")
+                        runOnUiThread {
+                            when {
+                                r?.contains("NOFUNC") == true -> Toast.makeText(
+                                    this,
+                                    "页面未就绪，图片插入失败，请稍后重试",
+                                    Toast.LENGTH_LONG,
+                                ).show()
+                                r?.contains("BAD_DATA") == true ||
+                                    r?.contains("NO_TARGET") == true ||
+                                    r?.startsWith("\"ERR") == true -> Toast.makeText(
+                                    this,
+                                    "图片插入失败：$r",
+                                    Toast.LENGTH_LONG,
+                                ).show()
+                                else -> Toast.makeText(this, "图片上传中…", Toast.LENGTH_SHORT)
+                                    .show()
+                            }
+                        }
                     }
-                    view.postDelayed({
-                        view.evaluateJavascript(
-                            "(window.__nliteLastPasteResult||'pending')",
-                        ) { r -> writeBrowserLog("editor toolbar [image] result -> $r") }
-                    }, 4000)
+                    // 结果轮询：JS 侧 __nlitePasteImage 会在最长 20s 内持续判定并更新
+                    // __nliteLastPasteResult。原先只在 +4s 读一次，代理链路 stall 时
+                    // 上传超过 5s 就被误判为失败，且无任何 UI 反馈。现在在
+                    // 4s/10s/20s/30s 逐次读取（绝对时刻），拿到终态即停。
+                    var pasteResultResolved = false
+                    val resultCheckDelaysMs = longArrayOf(4_000L, 10_000L, 20_000L, 30_000L)
+                    for ((index, delayMs) in resultCheckDelaysMs.withIndex()) {
+                        val isLastCheck = index == resultCheckDelaysMs.size - 1
+                        view.postDelayed({
+                            if (pasteResultResolved) return@postDelayed
+                            val target = webView ?: return@postDelayed
+                            target.evaluateJavascript(
+                                "(window.__nliteLastPasteResult||'pending')",
+                            ) { r ->
+                                writeBrowserLog("editor toolbar [image] result -> $r")
+                                runOnUiThread {
+                                    when {
+                                        r?.contains("ok:imgs=") == true -> {
+                                            pasteResultResolved = true
+                                            Toast.makeText(this, "图片已插入", Toast.LENGTH_SHORT)
+                                                .show()
+                                        }
+                                        r?.contains("no-change") == true -> {
+                                            pasteResultResolved = true
+                                            Toast.makeText(
+                                                this,
+                                                "图片可能未上传成功（网络较慢），请检查后重试",
+                                                Toast.LENGTH_LONG,
+                                            ).show()
+                                        }
+                                        r?.contains("pending") == true && !isLastCheck -> Unit
+                                        else -> if (isLastCheck && !pasteResultResolved) {
+                                            pasteResultResolved = true
+                                            Toast.makeText(
+                                                this,
+                                                "图片上传结果未知，请稍后查看页面确认",
+                                                Toast.LENGTH_LONG,
+                                            ).show()
+                                        }
+                                    }
+                                }
+                            }
+                        }, delayMs)
+                    }
                 }
             } catch (t: Throwable) {
                 runOnUiThread { writeBrowserLog("editor toolbar [image] inject failed: $t") }
@@ -1083,7 +1140,29 @@ class BrowserActivity : Activity() {
         }
     }
 
+    /**
+     * 取消挂起的 file chooser 回调（渲染进程重建 / WebView 复用加载新页面时调用）。
+     *
+     * 原先只清空回调引用、结果静默丢弃，用户选完文件却毫无反馈，表现为
+     * 「点击上传后实际没上传」。现在显式回调 null（WebView 侧按取消处理），
+     * 并 Toast 告知用户，日志留痕便于排查。
+     */
+    private fun cancelPendingFileChooser(reason: String) {
+        val callback = fileChooserCallback ?: return
+        fileChooserCallback = null
+        try {
+            callback.onReceiveValue(null)
+        } catch (t: Throwable) {
+            writeBrowserLog("file chooser cancel callback error: $t")
+        }
+        writeBrowserLog("file chooser cancelled: $reason")
+        Toast.makeText(this, "页面已重载，上传已取消，请重试", Toast.LENGTH_SHORT).show()
+    }
+
     private fun attachWebView() {
+        // WebView 重建/复用后，旧页面挂起的 file chooser 回调已失效，
+        // 必须先取消，否则选完文件的结果会投递给陌生 WebView 而被静默丢弃。
+        cancelPendingFileChooser("webview attached/reused")
         val view = BrowserWebViewHolder.obtain(this)
         webView = view
         content.removeAllViews()
@@ -1627,20 +1706,34 @@ class BrowserActivity : Activity() {
         return target.dispatchEvent(ev) ? 'notPrevented' : 'prevented';
       }
       var state = fire('paste');
-      setTimeout(function() {
-        var after = document.querySelectorAll('img').length;
-        if (after > before) {
-          window.__nliteLastPasteResult = 'ok:imgs=' + before + '->' + after;
-          return;
+      // 判定窗口从固定 2.5s+2.5s 延长到最长 20s：代理链路 stall 时上传经常
+      // 超过 5s，旧逻辑会把实际成功的上传误判为 no-change。每秒轮询 img
+      // 数量，出现新增即 ok；2.5s 后补发一次 drop 兜底；20s 仍无变化才
+      // 判 no-change（原生侧会在 4s/10s/20s/30s 轮询读取该结果）。
+      var pasteStartMs = Date.now();
+      var dropTried = false;
+      var pasteTimer = setInterval(function() {
+        try {
+          var after = document.querySelectorAll('img').length;
+          if (after > before) {
+            window.__nliteLastPasteResult = 'ok:imgs=' + before + '->' + after;
+            clearInterval(pasteTimer);
+            return;
+          }
+          var elapsed = Date.now() - pasteStartMs;
+          if (!dropTried && elapsed > 2500) {
+            dropTried = true;
+            try { fire('drop'); } catch (e2) {}
+          }
+          if (elapsed > 20000) {
+            window.__nliteLastPasteResult = 'no-change:' + (dropTried ? 'drop-tried' : 'paste-only');
+            clearInterval(pasteTimer);
+          }
+        } catch (pe) {
+          window.__nliteLastPasteResult = 'ERR:' + pe;
+          clearInterval(pasteTimer);
         }
-        var s2 = 'try-drop';
-        try { s2 = fire('drop'); } catch (e2) { s2 = 'drop-err'; }
-        setTimeout(function() {
-          var a2 = document.querySelectorAll('img').length;
-          window.__nliteLastPasteResult =
-            (a2 > before ? 'drop-ok:imgs=' + before + '->' + a2 : 'no-change:' + s2);
-        }, 2500);
-      }, 2500);
+      }, 1000);
       return 'PASTE:' + state + ' imgs=' + before + ' target=' + target.tagName;
     } catch (e) { return 'ERR:' + e; }
   };

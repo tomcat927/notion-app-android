@@ -213,6 +213,10 @@ class MainActivity : FlutterActivity() {
                         prewarmWebView()
                         result.success(true)
                     }
+                    "prewarmNote" -> {
+                        prewarmLikelyNote(call.argument<String>("pageId"))
+                        result.success(true)
+                    }
                     else -> result.notImplemented()
                 }
             }
@@ -648,6 +652,134 @@ class MainActivity : FlutterActivity() {
         Log.i(prewarmTag, "released ($reason)")
     }
 
+    // ==================== 最可能笔记预加载（prewarmNote） ====================
+    //
+    // ADR（docs/editor-mode-decision.md）允许的降延迟手段：主页加载完最近访问
+    // 列表后，把「最可能打开的笔记」（最近访问第 1 条）的页面提前在隐藏 WebView
+    // 里加载一遍，用户点击时命中 HTTP 缓存 + SPA 已有数据，接近「点开即用」。
+    //
+    // 设计约束（刻意与 prewarmWebView 解耦，不触碰它的任何参数）：
+    // - 只在浏览器未打开、SPA 预热已结束后执行，不与预热抢带宽；
+    // - 每次 App 运行至多 1 次（Dart 侧保证），至多预加载 1 篇；
+    // - 用户打开任意笔记（openPageBrowser / openCreatingPageBrowser）时立即释放，
+    //   避免和真实页面抢链路；
+    // - 独立的生命周期：onPageFinished 后再等 NOTE_PRELOAD_SETTLE_MS 释放，
+    //   最长 NOTE_PRELOAD_MAX_LIFETIME_MS 兜底。
+    private var notePreloadWebView: WebView? = null
+    private val notePreloadHandler = Handler(Looper.getMainLooper())
+    private val notePreloadTag = "NotionNotePreload"
+    private val notePreloadSettleMs = 20_000L
+    private val notePreloadMaxLifetimeMs = 90_000L
+
+    /** 预热未结束时最多重试等待的次数（15s × 8 ≈ 2 分钟）。 */
+    private val notePreloadMaxPrewarmWaits = 8
+
+    private fun prewarmLikelyNote(pageId: String?) {
+        val normalized = pageId?.trim()?.replace("-", "").orEmpty()
+        if (normalized.isEmpty()) {
+            Log.i(notePreloadTag, "skipped: empty pageId")
+            return
+        }
+        if (BrowserWebViewHolder.currentActivity != null) {
+            // 浏览器正开着：用户在阅读，预加载没有意义还抢带宽。
+            Log.i(notePreloadTag, "skipped: browser activity open")
+            return
+        }
+        if (notePreloadWebView != null) {
+            Log.i(notePreloadTag, "already running, keeping existing preload")
+            return
+        }
+        if (prewarmWebView != null) {
+            // SPA 预热还在跑：等它结束再预加载笔记，避免抢同一条代理链路。
+            waitForPrewarmThenPreloadNote(normalized, 1)
+            return
+        }
+        startNotePreload(normalized)
+    }
+
+    private fun waitForPrewarmThenPreloadNote(pageId: String, waitCount: Int) {
+        if (waitCount > notePreloadMaxPrewarmWaits) {
+            Log.w(notePreloadTag, "gave up waiting for prewarm after $waitCount tries")
+            return
+        }
+        if (BrowserWebViewHolder.currentActivity != null) {
+            Log.i(notePreloadTag, "browser opened while waiting, abort preload")
+            return
+        }
+        notePreloadHandler.postDelayed(
+            {
+                if (prewarmWebView != null) {
+                    waitForPrewarmThenPreloadNote(pageId, waitCount + 1)
+                } else if (BrowserWebViewHolder.currentActivity == null) {
+                    startNotePreload(pageId)
+                }
+            },
+            15_000L,
+        )
+    }
+
+    private fun startNotePreload(pageId: String) {
+        try {
+            val view = WebView(this).apply {
+                settings.javaScriptEnabled = true
+                settings.domStorageEnabled = true
+                settings.userAgentString =
+                    "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) " +
+                        "Chrome/141.0.0.0 Mobile Safari/537.36"
+                CookieManager.getInstance().setAcceptCookie(true)
+                webViewClient = object : WebViewClient() {
+                    override fun onPageFinished(v: WebView, url: String) {
+                        Log.i(notePreloadTag, "onPageFinished: $url")
+                        notePreloadHandler.postDelayed(
+                            { releaseNotePreloadWebView("settled") },
+                            notePreloadSettleMs,
+                        )
+                    }
+
+                    override fun onReceivedError(
+                        v: WebView,
+                        request: WebResourceRequest,
+                        error: WebResourceError,
+                    ) {
+                        if (request.isForMainFrame) {
+                            Log.w(notePreloadTag, "main frame error: ${error.description}")
+                            releaseNotePreloadWebView("error")
+                        }
+                    }
+                }
+            }
+            notePreloadWebView = view
+            val url = "https://www.notion.so/$pageId"
+            Log.i(notePreloadTag, "loadUrl $url")
+            writeNativeCrashLog(applicationContext, "source=notePreload\nstate=start pageId=$pageId")
+            view.loadUrl(url)
+            notePreloadHandler.postDelayed(
+                { releaseNotePreloadWebView("max-lifetime") },
+                notePreloadMaxLifetimeMs,
+            )
+        } catch (error: Exception) {
+            Log.w(notePreloadTag, "start failed: $error")
+            try {
+                notePreloadWebView?.destroy()
+            } catch (ignored: Exception) {
+                // Best-effort cleanup.
+            }
+            notePreloadWebView = null
+        }
+    }
+
+    private fun releaseNotePreloadWebView(reason: String) {
+        notePreloadHandler.removeCallbacksAndMessages(null)
+        try {
+            notePreloadWebView?.stopLoading()
+            notePreloadWebView?.destroy()
+        } catch (ignored: Exception) {
+            // Best-effort cleanup.
+        }
+        notePreloadWebView = null
+        Log.i(notePreloadTag, "released ($reason)")
+    }
+
     private fun clearWebViewCache(result: MethodChannel.Result) {
         try {
             WebView(this).apply {
@@ -718,6 +850,10 @@ class MainActivity : FlutterActivity() {
         if (prewarmWebView != null) {
             releasePrewarmWebView("page opening")
         }
+        // 同理释放「最可能笔记」预加载，把链路让给用户真正要打开的页面。
+        if (notePreloadWebView != null) {
+            releaseNotePreloadWebView("page opening")
+        }
 
         try {
             val intent = Intent(this, BrowserActivity::class.java).apply {
@@ -753,6 +889,10 @@ class MainActivity : FlutterActivity() {
         showElementInspector: Boolean?,
         result: MethodChannel.Result,
     ) {
+        // 浏览器要就位了：释放笔记预加载，把链路留给创建 + 导航。
+        if (notePreloadWebView != null) {
+            releaseNotePreloadWebView("creating page opening")
+        }
         try {
             val intent = Intent(this, BrowserActivity::class.java).apply {
                 putExtra(BrowserActivity.EXTRA_PENDING_CREATE, true)

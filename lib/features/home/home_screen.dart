@@ -12,6 +12,7 @@ import '../../core/app_logger.dart';
 import '../../core/cache_cleanup_service.dart';
 import '../../core/native_browser.dart';
 import '../../core/notion_web_session.dart';
+import '../../core/pending_create_queue.dart';
 import '../../core/remote_log_service.dart';
 import '../../core/update_service.dart';
 import '../auth/login_screen.dart';
@@ -441,12 +442,35 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         unawaited(_loadViews());
         unawaited(_refreshSelectedSource());
       }
+      unawaited(_prewarmMostLikelyNote());
+      unawaited(_flushPendingCreates());
     } catch (error) {
       if (!mounted) return;
       setState(() {
         _loading = false;
         _error = error.toString();
       });
+    }
+  }
+
+  /// 把「最可能打开的笔记」（最近访问第 1 条）预加载进隐藏 WebView。
+  ///
+  /// 每次 App 运行至多触发一次（静态标记），延迟 30s 让 SPA 预热先跑；
+  /// Kotlin 侧还有浏览器占用/预热等待等守卫。
+  static bool _mostLikelyNotePreloaded = false;
+
+  Future<void> _prewarmMostLikelyNote() async {
+    if (_mostLikelyNotePreloaded) return;
+    _mostLikelyNotePreloaded = true;
+    await Future<void>.delayed(const Duration(seconds: 30));
+    try {
+      final recents = await RecentPagesService.getRecentPages();
+      if (recents.isEmpty || recents.first.pageId.isEmpty) return;
+      final top = recents.first;
+      await NativeBrowser.prewarmNote(top.pageId);
+      await AppLogger.log('Home', '预加载最可能笔记: ${top.pageId}');
+    } catch (error) {
+      await AppLogger.log('Home', '预加载最可能笔记失败: $error');
     }
   }
 
@@ -2606,26 +2630,37 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 
   /// 后台创建页面：成功后让已打开的内嵌浏览器导航过去，失败则通知其显示错误态。
+  ///
+  /// 网络中断类失败（SocketException/ClientException errno=103 等，代理链路
+  /// stall 的典型表现）在 NotionClient 内部重试后仍失败时，落离线队列，
+  /// 下次 App 启动由 [_flushPendingCreates] 自动补交。
   Future<void> _createPageInBackground({
     required String sourceId,
     required String titleProperty,
     required String title,
     required bool browserOpened,
   }) async {
+    // 首次请求发出前记录时刻：若请求实际已到达但响应丢失，页面 created_time
+    // 落在该时刻附近，离线队列去重用它做下界。
+    final firstAttemptAt = DateTime.now();
     try {
-      final response = await NotionClient.post('/pages', body: {
-        'parent': {'data_source_id': sourceId},
-        'properties': {
-          titleProperty: {
-            'title': [
-              {
-                'type': 'text',
-                'text': {'content': title},
-              }
-            ],
+      final response = await NotionClient.post(
+        '/pages',
+        retryOnConnectionError: true,
+        body: {
+          'parent': {'data_source_id': sourceId},
+          'properties': {
+            titleProperty: {
+              'title': [
+                {
+                  'type': 'text',
+                  'text': {'content': title},
+                }
+              ],
+            },
           },
         },
-      });
+      );
       NotionClient.ensureSuccess(response, operation: '创建页面');
 
       final data = jsonDecode(response.body) as Map<String, dynamic>;
@@ -2649,12 +2684,137 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       await AppLogger.log('Home', '创建页面成功: $pageId');
     } catch (error) {
       await AppLogger.log('Home', '创建页面失败: $error');
-      if (browserOpened) {
-        await NativeBrowser.failPendingCreate(message: '创建失败：$error');
-      } else if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('创建页面失败：$error')),
+      // 连接级失败（重试耗尽）：落离线队列，下次启动自动补交。
+      if (error is NotionConnectionException) {
+        await PendingCreateQueue.add(
+          PendingCreateEntry(
+            sourceId: sourceId,
+            titleProperty: titleProperty,
+            title: title,
+            attemptedAt: firstAttemptAt,
+          ),
         );
+        await AppLogger.log('Home', '已加入离线创建队列，下次启动自动补交');
+      }
+      if (browserOpened) {
+        final message = error is NotionConnectionException
+            ? '网络中断，笔记已保存待创建，下次启动自动补交'
+            : '创建失败：$error';
+        await NativeBrowser.failPendingCreate(message: message);
+      } else if (mounted) {
+        final message = error is NotionConnectionException
+            ? '网络中断，笔记已保存待创建，下次启动自动补交'
+            : '创建页面失败：$error';
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(message)),
+        );
+      }
+    }
+  }
+
+  /// 补交离线创建队列（App 启动时调用）。
+  ///
+  /// 每条补交前先按「同数据源 + 同标题 + 入队时间之后创建」做去重查询，
+  /// 命中说明原请求实际已到达（响应丢失），视为成功不再重复创建。
+  /// 遇到连接失败立即停止（网络仍不可用），保留剩余条目下次再试；
+  /// 业务性失败（如数据源被删）则丢弃该条并记日志。
+  Future<void> _flushPendingCreates() async {
+    var entries = await PendingCreateQueue.load();
+    if (entries.isEmpty) return;
+    await AppLogger.log('Home', '补交离线创建队列: ${entries.length} 条');
+
+    for (final entry in entries) {
+      // 去重：确认原请求没有已经创建成功。
+      // 下界用 attemptedAt 往前放宽 5s：响应丢失时页面 created_time 略早于
+      // 我们以为的请求时刻（时钟偏差/秒级精度），必须能罩住它。
+      final dedupLowerBound =
+          entry.attemptedAt.toUtc().subtract(const Duration(seconds: 5));
+      try {
+        final dedupResponse = await NotionClient.post(
+          '/data_sources/${entry.sourceId}/query',
+          retryOnConnectionError: true,
+          body: {
+            'filter': {
+              'and': [
+                {
+                  'timestamp': 'created_time',
+                  'created_time': {'on_or_after': dedupLowerBound.toIso8601String()},
+                },
+                {
+                  'property': entry.titleProperty,
+                  'title': {'equals': entry.title},
+                },
+              ],
+            },
+            'page_size': 1,
+          },
+        );
+        if (dedupResponse.statusCode == 200) {
+          final data = jsonDecode(dedupResponse.body) as Map<String, dynamic>;
+          final results = data['results'] as List? ?? const [];
+          if (results.isNotEmpty) {
+            await AppLogger.log(
+              'Home',
+              '离线创建去重命中（原请求实际已成功），跳过: ${entry.title}',
+            );
+            await PendingCreateQueue.remove(entry);
+            continue;
+          }
+        } else {
+          await AppLogger.log(
+            'Home',
+            '离线创建去重查询失败(HTTP ${dedupResponse.statusCode})，仍尝试创建',
+          );
+        }
+      } catch (error) {
+        if (error is NotionConnectionException) {
+          await AppLogger.log('Home', '网络仍不可用，暂停补交离线队列: $error');
+          return;
+        }
+        await AppLogger.log('Home', '离线创建去重查询异常，仍尝试创建: $error');
+      }
+
+      // 真正补交创建。
+      try {
+        final response = await NotionClient.post(
+          '/pages',
+          retryOnConnectionError: true,
+          body: {
+            'parent': {'data_source_id': entry.sourceId},
+            'properties': {
+              entry.titleProperty: {
+                'title': [
+                  {
+                    'type': 'text',
+                    'text': {'content': entry.title},
+                  }
+                ],
+              },
+            },
+          },
+        );
+        NotionClient.ensureSuccess(response, operation: '补交创建页面');
+        final data = jsonDecode(response.body) as Map<String, dynamic>;
+        final pageId = data['id']?.toString() ?? '';
+        if (pageId.isNotEmpty) {
+          unawaited(RecentPagesService.addRecentPage(pageId, entry.title));
+        }
+        await PendingCreateQueue.remove(entry);
+        await AppLogger.log('Home', '离线创建补交成功: ${entry.title} -> $pageId');
+      } catch (error) {
+        if (error is NotionConnectionException) {
+          await AppLogger.log('Home', '补交创建遇网络中断，保留队列下次再试: $error');
+          return;
+        }
+        // 登录态问题（token 缺失/失效）不丢弃条目，等下次登录后再补交。
+        if (error is NotionApiException &&
+            (error.statusCode == 401 || error.statusCode == 403)) {
+          await AppLogger.log('Home', '补交创建被拒(HTTP ${error.statusCode})，保留队列: $error');
+          return;
+        }
+        // 业务性失败（数据源被删等）：丢弃并记日志，避免永远卡队列。
+        await AppLogger.log('Home', '补交创建业务失败，丢弃: ${entry.title} / $error');
+        await PendingCreateQueue.remove(entry);
       }
     }
   }

@@ -37,6 +37,17 @@ class NativeBrowser {
     } catch (_) {}
   }
 
+  /// 预加载「最可能打开的笔记」（最近访问第 1 条）到隐藏 WebView。
+  ///
+  /// 仅 Android 生效；Kotlin 侧有完整守卫（浏览器开着则跳过、SPA 预热未结束
+  /// 则等待、用户打开任意页面则立即释放），调用方无需再加条件。
+  static Future<void> prewarmNote(String pageId) async {
+    if (!Platform.isAndroid || pageId.isEmpty) return;
+    try {
+      await _channel.invokeMethod<bool>('prewarmNote', {'pageId': pageId});
+    } catch (_) {}
+  }
+
   static Future<bool> openPage({
    required String pageId,
    required String title,

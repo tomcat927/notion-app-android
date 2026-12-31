@@ -12,6 +12,10 @@ class NotionClient {
   static const int _maxRateLimitRetries = 3;
   static const int _maxHandshakeRetries = 3;
   static const int _initialHandshakeRetryDelayMs = 500;
+  /// 连接级中断（SocketException/ClientException errno=103 等）的最大重试次数。
+  static const int _maxConnectionRetries = 2;
+  /// 连接级重试的初始退避（线性递增：1s、2s）。
+  static const int _initialConnectionRetryDelayMs = 1000;
 
   /// 进程内共享的 HTTP 客户端，复用 TCP/TLS 连接（keep-alive）。
   ///
@@ -52,12 +56,15 @@ class NotionClient {
     return _withRetry(
       () => _httpClient.get(url, headers: headers),
       url: url,
+      // 读操作天然幂等，连接级中断（SocketException errno=103 等）直接重试。
+      retryOnConnectionError: true,
     );
   }
 
   static Future<http.Response> post(
     String endpoint, {
     Map<String, dynamic>? body,
+    bool retryOnConnectionError = false,
   }) async {
     final url = Uri.parse('$_apiBase$endpoint');
     final headers = await _headers();
@@ -65,12 +72,16 @@ class NotionClient {
     return _withRetry(
       () => _httpClient.post(url, headers: headers, body: encodedBody),
       url: url,
+      // 写操作由调用方决定：创建页面这类「失败即整页失败」的调用可打开，
+      // 由上层离线队列 + 标题去重兜底重复创建的风险。
+      retryOnConnectionError: retryOnConnectionError,
     );
   }
 
   static Future<http.Response> patch(
     String endpoint, {
     Map<String, dynamic>? body,
+    bool retryOnConnectionError = false,
   }) async {
     final url = Uri.parse('$_apiBase$endpoint');
     final headers = await _headers();
@@ -78,15 +89,18 @@ class NotionClient {
     return _withRetry(
       () => _httpClient.patch(url, headers: headers, body: encodedBody),
       url: url,
+      retryOnConnectionError: retryOnConnectionError,
     );
   }
 
   static Future<http.Response> _withRetry(
     Future<http.Response> Function() request, {
     required Uri url,
+    bool retryOnConnectionError = false,
   }) async {
     var rateLimitRetries = 0;
     var handshakeRetries = 0;
+    var connectionRetries = 0;
 
     while (true) {
       try {
@@ -124,6 +138,42 @@ class NotionClient {
           '${handshakeRetries + 1} 次连接: $error',
         );
         await Future<void>.delayed(delay);
+      } on SocketException catch (error) {
+        if (!retryOnConnectionError ||
+            connectionRetries >= _maxConnectionRetries) {
+          throw NotionConnectionException(
+            host: url.host,
+            attempts: connectionRetries + 1,
+            cause: error,
+          );
+        }
+        connectionRetries++;
+        await _logRetry(
+          '${url.host} 连接中断（${error.osError?.errorCode ?? '未知'}），'
+          '第 $connectionRetries/$_maxConnectionRetries 次重试: $error',
+        );
+        await Future<void>.delayed(
+          Duration(milliseconds: _initialConnectionRetryDelayMs * connectionRetries),
+        );
+      } on http.ClientException catch (error) {
+        // package:http 把底层 SocketException 包成 ClientException 抛出
+        // （日志实证：创建页面报 ClientException with SocketException errno=103）。
+        if (!retryOnConnectionError ||
+            connectionRetries >= _maxConnectionRetries) {
+          throw NotionConnectionException(
+            host: url.host,
+            attempts: connectionRetries + 1,
+            cause: error,
+          );
+        }
+        connectionRetries++;
+        await _logRetry(
+          '${url.host} 连接中断（${error.uri ?? url}），'
+          '第 $connectionRetries/$_maxConnectionRetries 次重试: $error',
+        );
+        await Future<void>.delayed(
+          Duration(milliseconds: _initialConnectionRetryDelayMs * connectionRetries),
+        );
       }
     }
   }
