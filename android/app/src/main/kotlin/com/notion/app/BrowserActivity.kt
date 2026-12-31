@@ -2097,26 +2097,240 @@ class BrowserActivity : Activity() {
   const EDGE = 12;
   const BUTTON_H = 40;
 
+  const normText = s => (s || '').replace(/\s+/g, ' ').trim();
+
   const headingNodes = () => {
     const root = document.querySelector('.notion-page-content');
     if (!root) return [];
     return Array.from(root.querySelectorAll('h1, h2, h3'))
-    .filter(node => (node.innerText || node.textContent || '').trim())
+    .filter(node => normText(node.innerText || node.textContent))
     .filter(node => !node.closest('.notion-page-view-title-row'));
   };
 
-  const collect = () => headingNodes().map((node, index) => {
-    if (!node.dataset.notionOutlineId) {
-      node.dataset.notionOutlineId = 'notion-outline-' + index;
+  // 大纲注册表：Notion SPA 对长页随滚动渐进加载区块，打开瞬间的 DOM 只含
+  // 已加载部分；要把大纲收集齐全必须在页面里做一次滚动扫掠，强制加载全部区块。
+  // entry: { key, level, text, docTop, occ }
+  //   key = level SEP text SEP occ 的唯一键；occ = 同 (level, text) 中的出现序号
+  //   docTop = 标题在滚动容器内容坐标系里的 top（与 jump 使用同一坐标系）
+  const SEP = '\u0001';
+  const state = { path: '', entries: [], byKey: {}, swept: false, sweeping: false, sweepToken: 0, jumpToken: 0, savedTop: null };
+  window.__nliteOutlineState = state;
+
+  // 探测滚动容器：优先 window/documentElement，其次滚动范围最大的内层容器。
+  // 每次使用前重新解析，避免 SPA 重渲染后闭包持有 detached 节点。
+  const getScroller = () => {
+    const docH = document.documentElement ? document.documentElement.scrollHeight : 0;
+    const winH = window.innerHeight || 0;
+    if (docH - winH > 100) {
+      return {
+        windowMode: true,
+        top: () => (window.scrollY || 0),
+        setTop: y => window.scrollTo(0, y),
+        height: () => Math.max(winH, 300),
+        max: () => docH,
+        docTopOf: node => Math.round(node.getBoundingClientRect().top + (window.scrollY || 0))
+      };
     }
-    return {
-      id: node.dataset.notionOutlineId,
-      level: Number(node.tagName.substring(1)),
-      text: (node.innerText || node.textContent || '').replace(/\s+/g, ' ').trim()
+    let best = null, bestD = 0;
+    const all = document.querySelectorAll('div, main, section');
+    for (const el of all) {
+      const d = el.scrollHeight - el.clientHeight;
+      if (d > bestD && el.clientHeight > 200) { bestD = d; best = el; }
+    }
+    if (best) {
+      return {
+        windowMode: false,
+        top: () => best.scrollTop,
+        setTop: y => { best.scrollTop = y; },
+        height: () => Math.max(best.clientHeight, 300),
+        max: () => best.scrollHeight,
+        docTopOf: node => {
+          const r = node.getBoundingClientRect();
+          const s = best.getBoundingClientRect();
+          return Math.round(r.top - s.top + best.scrollTop);
+        }
+      };
+    }
+    return null;
+  };
+
+  const keyOf = (level, text, occ) => level + SEP + text + SEP + occ;
+
+  // 把当前 DOM 里的标题合并进注册表：
+  //  - 节点带 data-nlite-outline-key 标记且注册表仍认它 → 只刷新 docTop；
+  //  - 否则按 (level, text) 组内位置对齐注册表前缀（docTop 刷新 + 补标记）；
+  //  - 超出前缀的节点按序追加为新条目。
+  const scanDom = () => {
+    const sc = getScroller();
+    if (!sc) return;
+    const nodes = headingNodes();
+    const groups = {};
+    for (const node of nodes) {
+      const text = normText(node.innerText || node.textContent);
+      const level = Number(node.tagName.substring(1));
+      const gk = level + SEP + text;
+      if (!groups[gk]) groups[gk] = [];
+      groups[gk].push(node);
+    }
+    for (const gk in groups) {
+      const sepAt = gk.indexOf(SEP);
+      const level = Number(gk.substring(0, sepAt));
+      const text = gk.substring(sepAt + SEP.length);
+      const list = groups[gk];
+      const regEntries = [];
+      for (const e of state.entries) { if (e.level === level && e.text === text) regEntries.push(e); }
+      for (let i = 0; i < list.length; i++) {
+        const node = list[i];
+        const docTop = sc.docTopOf(node);
+        const tag = node.dataset ? node.dataset.nliteOutlineKey : null;
+        if (tag && state.byKey[tag]) {
+          state.byKey[tag].docTop = docTop;
+          continue;
+        }
+        if (i < regEntries.length) {
+          const entry = regEntries[i];
+          entry.docTop = docTop;
+          if (node.dataset) node.dataset.nliteOutlineKey = entry.key;
+        } else {
+          const occ = regEntries.length;
+          const key = keyOf(level, text, occ);
+          const entry = { key: key, level: level, text: text, docTop: docTop, occ: occ };
+          state.entries.push(entry);
+          state.byKey[key] = entry;
+          if (node.dataset) node.dataset.nliteOutlineKey = key;
+          regEntries.push(entry);
+        }
+      }
+    }
+  };
+
+  const tagMatches = (node, level, text) => {
+    if (!node || node.nodeType !== 1) return false;
+    const t = node.tagName;
+    if (t !== 'H1' && t !== 'H2' && t !== 'H3') return false;
+    if (Number(t.substring(1)) !== level) return false;
+    if (normText(node.innerText || node.textContent) !== text) return false;
+    return true;
+  };
+
+  const findOccurrence = (level, text, occ) => {
+    const key = keyOf(level, text, occ);
+    try {
+      const tagged = document.querySelector('[data-nlite-outline-key="' + CSS.escape(key) + '"]');
+      if (tagged && tagMatches(tagged, level, text)) return tagged;
+    } catch (e) {}
+    let n = 0;
+    for (const node of headingNodes()) {
+      const t = normText(node.innerText || node.textContent);
+      const l = Number(node.tagName.substring(1));
+      if (l === level && t === text) {
+        if (n === occ) return node;
+        n++;
+      }
+    }
+    return null;
+  };
+
+  const cancelSweep = restore => {
+    if (state.sweepTouchListener) {
+      document.removeEventListener('touchstart', state.sweepTouchListener);
+      state.sweepTouchListener = null;
+    }
+    if (!state.sweeping) return;
+    state.sweeping = false;
+    state.sweepToken++;
+    if (restore && state.savedTop != null) {
+      const sc = getScroller();
+      if (sc) sc.setTop(state.savedTop);
+    }
+  };
+
+  let jumpTimer = null;
+  const jumpToEntry = entry => {
+    // 跳转优先于后台扫掠，避免两者滚动互相打架（不恢复扫掠前的位置）
+    cancelSweep(false);
+    if (jumpTimer) { clearTimeout(jumpTimer); jumpTimer = null; }
+    const jt = ++state.jumpToken;
+    const reveal = () => {
+      const target = findOccurrence(entry.level, entry.text, entry.occ);
+      if (!target) return false;
+      try { target.scrollIntoView({ behavior: 'smooth', block: 'start' }); } catch (e) { try { target.scrollIntoView(); } catch (e2) {} }
+      setTimeout(() => {
+        if (state.jumpToken !== jt) return;
+        try { target.scrollIntoView({ behavior: 'smooth', block: 'start' }); } catch (e) {}
+      }, 600);
+      return true;
     };
-  });
+    if (reveal()) return;
+    // 目标区块尚未加载：先按登记时的内容偏移量跳过去触发懒加载，再轮询等它渲染
+    const go = () => {
+      scanDom();
+      if (entry.docTop && isFinite(entry.docTop)) {
+        const sc = getScroller();
+        if (sc) sc.setTop(Math.max(0, entry.docTop - 80));
+        else window.scrollTo(0, Math.max(0, entry.docTop - 80));
+      }
+    };
+    go();
+    let waited = 0;
+    const poll = () => {
+      if (state.jumpToken !== jt) return;
+      waited += 150;
+      if (reveal()) return;
+      if (waited < 3000) { jumpTimer = setTimeout(poll, 150); return; }
+      go();
+    };
+    jumpTimer = setTimeout(poll, 150);
+  };
+
+  // 滚动扫掠：一步步滚到底部逼 SPA 加载全部区块，沿途 scanDom 增量登记；
+  // 高度与 scrollTop 连续两轮不动视为到底，结束后恢复原滚动位置。
+  const sweep = onProgress => {
+    if (state.swept || state.sweeping) return;
+    const sc0 = getScroller();
+    if (!sc0) { state.swept = true; return; }
+    state.sweeping = true;
+    const token = ++state.sweepToken;
+    state.savedTop = sc0.top();
+    const startedAt = Date.now();
+    let stable = 0;
+    let steps = 0;
+    const finish = restore => {
+      if (token !== state.sweepToken) return;
+      cancelSweep(restore);
+      state.swept = true;
+      scanDom();
+      if (onProgress) onProgress(state.entries.length, true);
+    };
+    // 用户触摸页面（面板/按钮以外）即终止扫掠并交还控制权（不恢复位置）
+    state.sweepTouchListener = ev => {
+      const t = ev.target;
+      if (t && t.closest && (t.closest('#' + PANEL_ID) || t.closest('#' + BUTTON_ID))) return;
+      cancelSweep(false);
+    };
+    document.addEventListener('touchstart', state.sweepTouchListener, { passive: true });
+    const step = () => {
+      if (token !== state.sweepToken) return;
+      scanDom();
+      if (onProgress) onProgress(state.entries.length, false);
+      if (steps >= 60 || Date.now() - startedAt > 15000) { finish(true); return; }
+      const sc = getScroller();
+      if (!sc) { finish(false); return; }
+      const prevTop = sc.top();
+      const prevH = sc.max();
+      sc.setTop(prevTop + sc.height() * 0.85);
+      setTimeout(() => {
+        if (token !== state.sweepToken) return;
+        steps++;
+        if (sc.top() <= prevTop + 4 && sc.max() <= prevH + 4) stable++; else stable = 0;
+        if (stable >= 2) finish(true); else setTimeout(step, 220);
+      }, 130);
+    };
+    step();
+  };
 
   const closeOutline = () => {
+    cancelSweep(true);
     const panel = document.getElementById(PANEL_ID);
     if (panel) panel.remove();
     document.removeEventListener('click', onDocumentClick, true);
@@ -2131,38 +2345,91 @@ class BrowserActivity : Activity() {
     closeOutline();
   };
 
+  // sweep 期间只增量追加条目 + 刷新状态行，避免每 350ms 全量重建导致列表跳顶
+  const updatePanelProgress = (count, done) => {
+    const panel = document.getElementById(PANEL_ID);
+    if (!panel) return;
+    const list = panel.querySelector('[data-outline-list]');
+    const status = panel.querySelector('[data-outline-status]');
+    if (!list) return;
+    for (let i = list.childElementCount; i < state.entries.length; i++) {
+      const entry = state.entries[i];
+      const item = document.createElement('button');
+      item.type = 'button';
+      item.textContent = entry.text;
+      item.style.cssText = 'display:block;width:100%;border:0;background:transparent;text-align:left;padding:10px 10px 10px ' + (10 + (entry.level - 1) * 20) + 'px;font-size:15px;color:#111827';
+      item.addEventListener('click', () => {
+        closeOutline();
+        jumpToEntry(entry);
+      });
+      list.appendChild(item);
+    }
+    if (status) {
+      if (state.sweeping) {
+        status.textContent = '正在收集全部标题… 已发现 ' + state.entries.length + ' 条';
+        status.style.display = 'block';
+      } else if (!state.swept) {
+        status.textContent = '大纲未收集完整，重新打开可继续收集';
+        status.style.display = 'block';
+      } else {
+        status.style.display = 'none';
+      }
+    }
+  };
+
+  const renderPanel = () => {
+    const panel = document.getElementById(PANEL_ID);
+    if (!panel) return;
+    const list = panel.querySelector('[data-outline-list]');
+    if (!list) return;
+    list.textContent = '';
+    state.entries.forEach(entry => {
+      const item = document.createElement('button');
+      item.type = 'button';
+      item.textContent = entry.text;
+      item.style.cssText = 'display:block;width:100%;border:0;background:transparent;text-align:left;padding:10px 10px 10px ' + (10 + (entry.level - 1) * 20) + 'px;font-size:15px;color:#111827';
+      item.addEventListener('click', () => {
+        closeOutline();
+        jumpToEntry(entry);
+      });
+      list.appendChild(item);
+    });
+    updatePanelProgress(state.entries.length, false);
+  };
+
   const openOutline = () => {
-    const headings = collect();
-    if (!headings.length) return;
+    scanDom();
+    if (!state.entries.length && !headingNodes().length && state.swept) return;
     closeOutline();
     const panel = document.createElement('div');
     panel.id = PANEL_ID;
-    panel.style.cssText = 'position:fixed;left:' + EDGE + 'px;right:' + EDGE + 'px;bottom:' + (EDGE * 2 + BUTTON_H) + 'px;max-height:60vh;overflow:auto;z-index:2147483646;background:#fff;color:#111827;border-radius:16px;box-shadow:0 8px 32px rgba(0,0,0,.28);padding:12px;font-family:sans-serif';
+    panel.style.cssText = 'position:fixed;left:' + EDGE + 'px;right:' + EDGE + 'px;bottom:' + (EDGE * 2 + BUTTON_H) + 'px;max-height:60vh;overflow:hidden;z-index:2147483646;background:#fff;color:#111827;border-radius:16px;box-shadow:0 8px 32px rgba(0,0,0,.28);padding:12px;font-family:sans-serif;display:flex;flex-direction:column';
 
     const title = document.createElement('div');
     title.textContent = '页面大纲';
     title.style.cssText = 'font-size:18px;font-weight:700;padding:8px 10px 12px';
     panel.appendChild(title);
 
-    headings.forEach(heading => {
-      const item = document.createElement('button');
-      item.type = 'button';
-      item.textContent = heading.text;
-      item.style.cssText = 'display:block;width:100%;border:0;background:transparent;text-align:left;padding:10px 10px 10px ' + (10 + (heading.level - 1) * 20) + 'px;font-size:15px;color:#111827';
-      item.addEventListener('click', () => {
-        const target = document.querySelector('[data-notion-outline-id="' + heading.id + '"]');
-        closeOutline();
-        if (!target) return;
-        target.scrollIntoView({behavior:'smooth', block:'start'});
-        setTimeout(function() { target.scrollIntoView({behavior:'smooth', block:'start'}); }, 500);
-        setTimeout(function() { target.scrollIntoView({behavior:'smooth', block:'start'}); }, 1500);
-      });
-      panel.appendChild(item);
-    });
+    const items = document.createElement('div');
+    items.setAttribute('data-outline-items', '1');
+    items.style.cssText = 'overflow-y:auto;min-height:0;flex:1';
+    panel.appendChild(items);
+
+    const status = document.createElement('div');
+    status.setAttribute('data-outline-status', '1');
+    status.style.cssText = 'display:none;font-size:13px;color:#6b7280;padding:8px 10px 4px';
+    panel.appendChild(status);
+
+    // 面板内容挂在可滚动子容器上，避免整个面板参与滚动测量
+    const listHost = document.createElement('div');
+    listHost.setAttribute('data-outline-list', '1');
+    items.appendChild(listHost);
 
     if (!document.body) return;
     document.body.appendChild(panel);
+    renderPanel();
     setTimeout(() => document.addEventListener('click', onDocumentClick, true), 0);
+    sweep(updatePanelProgress);
   };
 
   const toggleOutline = () => {
@@ -2192,7 +2459,7 @@ class BrowserActivity : Activity() {
   const syncButton = () => {
     const button = ensureButton();
     if (!button) return;
-    const visible = headingNodes().length > 0;
+    const visible = headingNodes().length > 0 || state.entries.length > 0;
     button.style.display = visible ? 'block' : 'none';
     if (!visible) closeOutline();
   };
@@ -2203,14 +2470,16 @@ class BrowserActivity : Activity() {
   const updateVisibility = () => {
     scheduled = false;
     if (!document.body) return;
-    const count = headingNodes().length;
     const path = location.pathname;
-    const signature = path + ':' + count;
+    const signature = path + ':' + headingNodes().length;
     if (signature !== lastSignature) {
       const pageChanged = lastPath !== '' && lastPath !== path;
       lastSignature = signature;
       lastPath = path;
-      if (pageChanged) closeOutline();
+      if (pageChanged) {
+        closeOutline();
+        resetForPage(path);
+      }
     }
     syncButton();
   };
@@ -2223,6 +2492,7 @@ class BrowserActivity : Activity() {
   window.__notionToggleOutline = toggleOutline;
   window.__notionCloseOutline = closeOutline;
 
+  resetForPage(location.pathname);
   ensureButton();
   updateVisibility();
   if (window.__notionOutlineObserver) window.__notionOutlineObserver.disconnect();
