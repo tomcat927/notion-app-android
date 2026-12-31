@@ -1178,12 +1178,17 @@ class BrowserActivity : Activity() {
     /** 渲染探针代际：每次文档提交 +1，旧探针看到代际不符即自行作废。 */
     private var revealProbeGeneration = 0
 
+    /** 上一轮探针读到的页面高度；连续两轮一致（布局稳定）才允许撤遮罩。 */
+    private var lastRenderedHeight = -1
+
     /**
-     * 轮询确认目标笔记已被 SPA 渲染，才撤掉加载遮罩。
+     * 轮询确认目标笔记已被 SPA 渲染且布局稳定，才撤掉加载遮罩。
      *
      * 判据：`location.pathname` 包含目标 pageId（与 urlMatchesLoadingPage 同口径）
-     * **且**页面已出现内容节点（`.notion-page-content` 或 `[data-block-id]`）。
-     * 每 200ms 复查一次；超过 [RENDER_REVEAL_MAX_WAIT_MS] 仍未见内容则强制放行
+     * **且**页面已出现内容节点（`.notion-page-content` 或 `[data-block-id]`）
+     * **且** `scrollHeight` 连续两轮一致（SPA 先挂容器、块流式填充，长页从
+     * "节点存在"到"高度稳定"可差 2~3s，期间内容反复跳动——2026-12-31 实测）。
+     * 每 200ms 复查一次；超过 [RENDER_REVEAL_MAX_WAIT_MS] 仍未满足则强制放行
      * （如 SPA 改版导致判据失效时宁可短暂残影，也不能永久卡在遮罩上）。
      *
      * 并发：快速 A→B→C 连开时，每个 commit 都开启新一代探针；旧探针的迟到
@@ -1198,6 +1203,7 @@ class BrowserActivity : Activity() {
             return
         }
         revealProbeGeneration += 1
+        lastRenderedHeight = -1
         val generation = revealProbeGeneration
         val pageId = loadingPageId
         val startedAt = android.os.SystemClock.elapsedRealtime()
@@ -1215,12 +1221,16 @@ class BrowserActivity : Activity() {
                 writeBrowserLog("render probe aborted: gen=$generation superseded")
                 return
             }
+            // rendered 之外再回报 scrollHeight：Notion SPA 先挂容器、块流式填充，
+            // 长页（如几十个小节+大表格）从"节点存在"到"高度稳定"可差 2~3s，
+            // 期间高度反复变化——用户看到内容"跳来跳去"。等高度连续两次不变才撤遮罩。
             val js = "(function(){try{" +
                 "var pid='" + pageId + "';" +
                 "var ok=false;" +
                 "if(pid){ok=location.pathname.toLowerCase().indexOf(pid)>=0;}" +
                 "var hasContent=document.querySelector('.notion-page-content,[data-block-id]')!=null;" +
-                "return (ok&&hasContent)?'rendered':'waiting';" +
+                "var h=document.documentElement?document.documentElement.scrollHeight:0;" +
+                "return (ok&&hasContent)?'rendered:'+h:'waiting';" +
                 "}catch(e){return 'err'}})()"
             view.evaluateJavascript(js) { r ->
                 if (superseded()) return@evaluateJavascript
@@ -1228,14 +1238,35 @@ class BrowserActivity : Activity() {
                 val timedOut =
                     android.os.SystemClock.elapsedRealtime() - startedAt >=
                         RENDER_REVEAL_MAX_WAIT_MS
-                if (rendered || timedOut) {
+                if (!rendered) {
+                    if (timedOut) {
+                        writeBrowserLog("render probe gen=$generation timeout, reveal anyway")
+                        browserLoadingOverlay.visibility = View.GONE
+                        progressBar.visibility = View.GONE
+                    } else {
+                        view.postDelayed({ probe() }, RENDER_REVEAL_POLL_INTERVAL_MS)
+                    }
+                    return@evaluateJavascript
+                }
+                // 内容已渲染：要求高度与上一轮一致（布局稳定）才撤遮罩。
+                // 高度持续抖动（懒加载循环等）时同样受 8s 总兜底约束，不会挂死遮罩。
+                val height = r?.removePrefix("\"rendered:")?.trimEnd('"', ' ')?.toIntOrNull() ?: 0
+                if (height == lastRenderedHeight || timedOut) {
                     writeBrowserLog(
-                        "render probe gen=$generation " +
-                            (if (rendered) "done: content visible" else "timeout, reveal anyway"),
+                        "render probe gen=$generation done: " +
+                            (if (timedOut && height != lastRenderedHeight) {
+                                "timeout while unstable, reveal anyway"
+                            } else {
+                                "content stable height=$height"
+                            }),
                     )
                     browserLoadingOverlay.visibility = View.GONE
                     progressBar.visibility = View.GONE
                 } else {
+                    writeBrowserLog(
+                        "render probe gen=$generation waiting stable: height=$height last=$lastRenderedHeight",
+                    )
+                    lastRenderedHeight = height
                     view.postDelayed({ probe() }, RENDER_REVEAL_POLL_INTERVAL_MS)
                 }
             }
