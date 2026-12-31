@@ -2586,7 +2586,10 @@ class BrowserActivity : Activity() {
     if (!button) return;
     const visible = headingNodes().length > 0 || state.entries.length > 0;
     button.style.display = visible ? 'block' : 'none';
-    if (!visible) closeOutline();
+    // 无标题时收掉残留面板；但扫掠进行中绝不能 cancelSweep——
+    // SPA 壳阶段（内容未填充）headingNodes 为空会走到这里，若在此
+    // 取消扫掠，原生遮罩等不到 done 信号只能走超时兜底，收集等于白做
+    if (!visible && !state.sweeping && !state.entries.length) closeOutline();
   };
 
   let lastSignature = '';
