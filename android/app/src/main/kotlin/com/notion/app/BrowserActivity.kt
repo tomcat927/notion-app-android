@@ -1223,6 +1223,28 @@ class BrowserActivity : Activity() {
      */
     private fun startOutlineSweepThenReveal(view: WebView, generation: Int) {
         outlineSweepWaitGeneration = generation
+        scheduleOutlineSweepTimeout(generation)
+        view.evaluateJavascript(
+            "(function(){try{return window.__nlitePreloadSweep?" +
+                "(window.__nlitePreloadSweep(),'sweep-started'):'no-sweep'}" +
+                "catch(e){return 'no-sweep'}})()",
+        ) { r ->
+            // 代际匹配已隐含「无新导航提交」（提交点均 cancelOutlineSweepWait）；
+            // 再校验 WebView 绑定与挂起态，覆盖换绑等边缘路径。
+            if (webView !== view || isPageLoadPending || outlineSweepWaitGeneration != generation) {
+                return@evaluateJavascript
+            }
+            writeBrowserLog("outline sweep kick gen=$generation result=${r ?: "null-callback"}")
+            if (r?.contains("sweep-started") != true) {
+                // 大纲脚本未就绪（无标题页/注入竞态）：不等待，立即撤遮罩
+                cancelOutlineSweepWait()
+                revealBrowserOverlay()
+            }
+        }
+    }
+
+    private fun scheduleOutlineSweepTimeout(generation: Int) {
+        outlineSweepTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
         outlineSweepWaitDeadline =
             android.os.SystemClock.elapsedRealtime() + OUTLINE_SWEEP_MAX_WAIT_MS
         val timeoutRunnable = Runnable {
@@ -1235,23 +1257,6 @@ class BrowserActivity : Activity() {
         }
         outlineSweepTimeoutRunnable = timeoutRunnable
         mainHandler.postDelayed(timeoutRunnable, OUTLINE_SWEEP_MAX_WAIT_MS + 200)
-        view.evaluateJavascript(
-            "(function(){try{return window.__nlitePreloadSweep?" +
-                "(window.__nlitePreloadSweep(),'sweep-started'):'no-sweep'}" +
-                "catch(e){return 'no-sweep'}})()",
-        ) { r ->
-            // 代际匹配已隐含「无新导航提交」（提交点均 cancelOutlineSweepWait）；
-            // 再校验 WebView 绑定与挂起态，覆盖换绑等边缘路径。
-            if (webView !== view || isPageLoadPending || outlineSweepWaitGeneration != generation) {
-                return@evaluateJavascript
-            }
-            if (r?.contains("sweep-started") != true) {
-                // 大纲脚本未就绪（无标题页/注入竞态）：不等待，立即撤遮罩
-                cancelOutlineSweepWait()
-                writeBrowserLog("outline sweep not available gen=$generation, reveal now")
-                revealBrowserOverlay()
-            }
-        }
     }
 
     /** BrowserWebViewHolder.onConsoleMessage 识别 OUTLINE_SWEEP:done 前缀后回调。 */
@@ -1401,6 +1406,15 @@ class BrowserActivity : Activity() {
         BrowserWebViewHolder.injectImageClickScript(view)
         if (highlightBlockId.isNotEmpty()) {
             view.evaluateJavascript(buildHighlightBlockScript(), null)
+        }
+        if (outlineSweepWaitGeneration != -1) {
+            // 遮罩等待期内发生了二次导航（如 SPA ?__dm_a=1 → /p/1289/{id}
+            // 重定向）：旧 JS 上下文销毁，等待中的扫掠随之猝死且发不出
+            // done 信号；脚本刚已重新注入，在新上下文里重启扫掠并顺延
+            // 超时兜底，否则本次首开只能超时撤遮罩、跳变依旧。
+            writeBrowserLog("outline sweep re-kick after re-navigation")
+            scheduleOutlineSweepTimeout(outlineSweepWaitGeneration)
+            view.evaluateJavascript("window.__nlitePreloadSweep && window.__nlitePreloadSweep();", null)
         }
         if (elementInspectorActive) {
             installElementInspector()
