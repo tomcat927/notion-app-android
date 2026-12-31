@@ -1175,6 +1175,74 @@ class BrowserActivity : Activity() {
         )
     }
 
+    /** 渲染探针代际：每次文档提交 +1，旧探针看到代际不符即自行作废。 */
+    private var revealProbeGeneration = 0
+
+    /**
+     * 轮询确认目标笔记已被 SPA 渲染，才撤掉加载遮罩。
+     *
+     * 判据：`location.pathname` 包含目标 pageId（与 urlMatchesLoadingPage 同口径）
+     * **且**页面已出现内容节点（`.notion-page-content` 或 `[data-block-id]`）。
+     * 每 200ms 复查一次；超过 [RENDER_REVEAL_MAX_WAIT_MS] 仍未见内容则强制放行
+     * （如 SPA 改版导致判据失效时宁可短暂残影，也不能永久卡在遮罩上）。
+     *
+     * 并发：快速 A→B→C 连开时，每个 commit 都开启新一代探针；旧探针的迟到
+     * 回调（JS 结果晚于新导航）会命中代际/pageId 双重不符而静默作废，
+     * 绝不会替新导航撤遮罩（否则会按旧页的 8s 截止提前露出新页的残影）。
+     */
+    private fun revealOverlayWhenRendered(view: WebView) {
+        if (loadingPageId.isEmpty()) {
+            // 没有目标 pageId 可判定（异常路径）：保持旧行为，直接撤遮罩。
+            browserLoadingOverlay.visibility = View.GONE
+            progressBar.visibility = View.GONE
+            return
+        }
+        revealProbeGeneration += 1
+        val generation = revealProbeGeneration
+        val pageId = loadingPageId
+        val startedAt = android.os.SystemClock.elapsedRealtime()
+        writeBrowserLog("render probe start: gen=$generation pageId=$pageId")
+
+        fun superseded(): Boolean =
+            webView !== view ||
+                isPageLoadPending ||
+                loadingPageId != pageId ||
+                revealProbeGeneration != generation
+
+        fun probe() {
+            // 页面已切换/Activity 已换绑/有新导航：本探针作废，遮罩交给新的流程管理。
+            if (superseded()) {
+                writeBrowserLog("render probe aborted: gen=$generation superseded")
+                return
+            }
+            val js = "(function(){try{" +
+                "var pid='" + pageId + "';" +
+                "var ok=false;" +
+                "if(pid){ok=location.pathname.toLowerCase().indexOf(pid)>=0;}" +
+                "var hasContent=document.querySelector('.notion-page-content,[data-block-id]')!=null;" +
+                "return (ok&&hasContent)?'rendered':'waiting';" +
+                "}catch(e){return 'err'}})()"
+            view.evaluateJavascript(js) { r ->
+                if (superseded()) return@evaluateJavascript
+                val rendered = r?.contains("rendered") == true
+                val timedOut =
+                    android.os.SystemClock.elapsedRealtime() - startedAt >=
+                        RENDER_REVEAL_MAX_WAIT_MS
+                if (rendered || timedOut) {
+                    writeBrowserLog(
+                        "render probe gen=$generation " +
+                            (if (rendered) "done: content visible" else "timeout, reveal anyway"),
+                    )
+                    browserLoadingOverlay.visibility = View.GONE
+                    progressBar.visibility = View.GONE
+                } else {
+                    view.postDelayed({ probe() }, RENDER_REVEAL_POLL_INTERVAL_MS)
+                }
+            }
+        }
+        probe()
+    }
+
     private fun detachWebView() {
         BrowserWebViewHolder.detach(this)
         webView = null
@@ -1193,8 +1261,14 @@ class BrowserActivity : Activity() {
             // 让当前笔记成为返回栈根节点；笔记内部后续跳转仍会正常产生历史。
             view.clearHistory()
             writeBrowserLog("target page committed, history cleared: $url")
-            browserLoadingOverlay.visibility = View.GONE
-            progressBar.visibility = View.GONE
+            // 遮罩不能随文档提交立刻撤：onPageFinished 只代表 HTML 壳到了，
+            // SPA 还没渲染出目标笔记，此刻 WebView 画布上仍是上一篇笔记的
+            // 最后一帧（WebView 在新页面首次绘制前保留旧画面）。2026-12-31
+            // 真机实证：提交仅 0.5~0.7s，残影再多挂 1~3s 才切换，即
+            // 「先显示笔记 A、一闪而过才打开笔记 B」。改为轮询确认 SPA
+            // 已渲染目标页（URL 含 pageId 且出现内容节点）再撤遮罩，
+            // 兜底超时强制放行，见 revealOverlayWhenRendered。
+            revealOverlayWhenRendered(view)
         }
 
         titleView.text = view.title?.takeIf { it.isNotBlank() } ?: title
@@ -1576,6 +1650,10 @@ class BrowserActivity : Activity() {
         /** 后台创建失败时携带的错误文案，命中后切换为错误提示态。 */
         const val EXTRA_CREATE_ERROR = "createError"
         private const val FILE_CHOOSER_REQUEST_CODE = 9031
+
+        /** 加载遮罩渲染确认的复查间隔与兜底超时（见 revealOverlayWhenRendered）。 */
+        private const val RENDER_REVEAL_POLL_INTERVAL_MS = 200L
+        private const val RENDER_REVEAL_MAX_WAIT_MS = 8_000L
 
         /** 原生工具栏「图片」按钮打开系统相册选图；与 WebChromeClient 的文件选择器分开。 */
         private const val PICK_IMAGE_REQUEST_CODE = 9032
