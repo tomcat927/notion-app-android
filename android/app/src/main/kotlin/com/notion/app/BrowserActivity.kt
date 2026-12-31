@@ -1181,13 +1181,91 @@ class BrowserActivity : Activity() {
     /** 上一轮探针读到的页面高度；连续两轮一致（布局稳定）才允许撤遮罩。 */
     private var lastRenderedHeight = -1
 
+    /** 正在等待大纲扫掠完成信号的探针代际；-1 表示无等待。新导航开启新一代探针时作废。 */
+    private var outlineSweepWaitGeneration = -1
+
+    /** 大纲扫掠等待的截止时刻（elapsedRealtime），超时强制撤遮罩。 */
+    private var outlineSweepWaitDeadline = 0L
+
+    private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
+
+    private var outlineSweepTimeoutRunnable: Runnable? = null
+
+    private fun revealBrowserOverlay() {
+        browserLoadingOverlay.visibility = View.GONE
+        progressBar.visibility = View.GONE
+    }
+
     /**
-     * 遮罩撤除即触发大纲自动收集：页面渲染稳定时用户尚未开始阅读/滚动，
-     * 此时后台扫掠的视觉干扰最小；收集完成后点「大纲」秒出完整列表。
-     * 脚本未装好/页面无大纲时为 no-op；用户一旦触摸页面即终止收集。
+     * 作废大纲扫掠等待：清代际标记并撤销超时兜底回调。
+     * 必须在每次新导航提交（showPageLoading / loadPendingCreatePage）与新探针
+     * 开启时调用，否则旧页的迟到 done 信号或超时回调会提前撤掉新页遮罩
+     * （露出上一页残影——与残影修复同源的事故面）。
      */
-    private fun triggerOutlineAutoSweep(view: WebView) {
-        view.evaluateJavascript("window.__nliteAutoSweep && window.__nliteAutoSweep();", null)
+    private fun cancelOutlineSweepWait() {
+        outlineSweepWaitGeneration = -1
+        outlineSweepTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+        outlineSweepTimeoutRunnable = null
+    }
+
+    /**
+     * 内容渲染稳定后、撤遮罩之前，在遮罩后面把大纲全页扫掠跑完。
+     *
+     * 大纲收集必须程序化滚动整页逼 SPA 加载全部区块，若在露出后进行，
+     * 用户会看到页面上下跳动（2026-12-31 用户反馈"首次点开笔记大纲，
+     * 笔记还是会上下乱跳"）。改为遮罩下收集：加载遮罩多盖 2~3s，
+     * 撤遮罩后页面静止且大纲已完整。
+     *
+     * 完成信号：JS 扫掠结束经 console 回传 `OUTLINE_SWEEP:done`，
+     * 由 onOutlineSweepDone 撤遮罩；脚本未就绪立即放行；
+     * [OUTLINE_SWEEP_MAX_WAIT_MS] 兜底超时强制撤遮罩（宁可短暂跳动，
+     * 不把用户卡在加载页）。用户触摸终止扫掠时无信号 → 走超时放行。
+     */
+    private fun startOutlineSweepThenReveal(view: WebView, generation: Int) {
+        outlineSweepWaitGeneration = generation
+        outlineSweepWaitDeadline =
+            android.os.SystemClock.elapsedRealtime() + OUTLINE_SWEEP_MAX_WAIT_MS
+        val timeoutRunnable = Runnable {
+            if (outlineSweepWaitGeneration == generation) {
+                outlineSweepWaitGeneration = -1
+                outlineSweepTimeoutRunnable = null
+                writeBrowserLog("outline sweep wait timeout gen=$generation, reveal anyway")
+                revealBrowserOverlay()
+            }
+        }
+        outlineSweepTimeoutRunnable = timeoutRunnable
+        mainHandler.postDelayed(timeoutRunnable, OUTLINE_SWEEP_MAX_WAIT_MS + 200)
+        view.evaluateJavascript(
+            "(function(){try{return window.__nlitePreloadSweep?" +
+                "(window.__nlitePreloadSweep(),'sweep-started'):'no-sweep'}" +
+                "catch(e){return 'no-sweep'}})()",
+        ) { r ->
+            if (superseded() || outlineSweepWaitGeneration != generation) {
+                return@evaluateJavascript
+            }
+            if (r?.contains("sweep-started") != true) {
+                // 大纲脚本未就绪（无标题页/注入竞态）：不等待，立即撤遮罩
+                cancelOutlineSweepWait()
+                writeBrowserLog("outline sweep not available gen=$generation, reveal now")
+                revealBrowserOverlay()
+            }
+        }
+    }
+
+    /** BrowserWebViewHolder.onConsoleMessage 识别 OUTLINE_SWEEP:done 前缀后回调。 */
+    fun onOutlineSweepDone(path: String) {
+        if (outlineSweepWaitGeneration == -1) return
+        // 信号必须来自当前正在加载的页面：防止跨页/跨 Activity 的迟到信号
+        // 提前撤掉新页遮罩（与渲染探针的代际+pageId 双重校验同口径）。
+        if (loadingPageId.isNotEmpty() &&
+            !path.lowercase(Locale.US).replace("-", "").contains(loadingPageId)
+        ) {
+            writeBrowserLog("outline sweep done from stale page ignored: $path")
+            return
+        }
+        cancelOutlineSweepWait()
+        writeBrowserLog("outline sweep done, reveal: $path")
+        revealBrowserOverlay()
     }
 
     /**
@@ -1207,13 +1285,13 @@ class BrowserActivity : Activity() {
     private fun revealOverlayWhenRendered(view: WebView) {
         if (loadingPageId.isEmpty()) {
             // 没有目标 pageId 可判定（异常路径）：保持旧行为，直接撤遮罩。
-            browserLoadingOverlay.visibility = View.GONE
-            progressBar.visibility = View.GONE
-            triggerOutlineAutoSweep(view)
+            revealBrowserOverlay()
             return
         }
         revealProbeGeneration += 1
         lastRenderedHeight = -1
+        // 新一代探针开启：旧代的大纲扫掠等待立即作废，避免旧信号撤新页遮罩
+        cancelOutlineSweepWait()
         val generation = revealProbeGeneration
         val pageId = loadingPageId
         val startedAt = android.os.SystemClock.elapsedRealtime()
@@ -1251,15 +1329,13 @@ class BrowserActivity : Activity() {
                 if (!rendered) {
                     if (timedOut) {
                         writeBrowserLog("render probe gen=$generation timeout, reveal anyway")
-                        browserLoadingOverlay.visibility = View.GONE
-                        progressBar.visibility = View.GONE
-                        triggerOutlineAutoSweep(view)
+                        revealBrowserOverlay()
                     } else {
                         view.postDelayed({ probe() }, RENDER_REVEAL_POLL_INTERVAL_MS)
                     }
                     return@evaluateJavascript
                 }
-                // 内容已渲染：要求高度与上一轮一致（布局稳定）才撤遮罩。
+                // 内容已渲染：要求高度与上一轮一致（布局稳定）才进入撤遮罩流程。
                 // 高度持续抖动（懒加载循环等）时同样受 8s 总兜底约束，不会挂死遮罩。
                 val height = r?.removePrefix("\"rendered:")?.trimEnd('"', ' ')?.toIntOrNull() ?: 0
                 if (height == lastRenderedHeight || timedOut) {
@@ -1271,9 +1347,7 @@ class BrowserActivity : Activity() {
                                 "content stable height=$height"
                             }),
                     )
-                    browserLoadingOverlay.visibility = View.GONE
-                    progressBar.visibility = View.GONE
-                    triggerOutlineAutoSweep(view)
+                    startOutlineSweepThenReveal(view, generation)
                 } else {
                     writeBrowserLog(
                         "render probe gen=$generation waiting stable: height=$height last=$lastRenderedHeight",
@@ -1566,6 +1640,9 @@ class BrowserActivity : Activity() {
         val normalizedPageId = pageId.trim().replace("-", "").lowercase(Locale.US)
         if (normalizedPageId.isEmpty()) return
 
+        // 新导航提交：上一页的大纲扫掠等待必须立即作废（含超时兜底回调），
+        // 否则旧页迟到信号/超时会提前撤掉本页遮罩露出残影。
+        cancelOutlineSweepWait()
         loadingPageId = normalizedPageId
         isPageLoadPending = true
         createFailed = false
@@ -1586,6 +1663,7 @@ class BrowserActivity : Activity() {
      * 收到 pageId 后由 [showPageLoading] 切到正常加载态。
      */
     private fun loadPendingCreatePage() {
+        cancelOutlineSweepWait()
         loadingPageId = ""
         isPageLoadPending = true
         createFailed = false
@@ -1697,6 +1775,9 @@ class BrowserActivity : Activity() {
         /** 加载遮罩渲染确认的复查间隔与兜底超时（见 revealOverlayWhenRendered）。 */
         private const val RENDER_REVEAL_POLL_INTERVAL_MS = 200L
         private const val RENDER_REVEAL_MAX_WAIT_MS = 8_000L
+
+        /** 遮罩下大纲扫掠的最长等待；超时强制撤遮罩（宁可短暂跳动不挂死加载页）。 */
+        private const val OUTLINE_SWEEP_MAX_WAIT_MS = 4_000L
 
         /** 原生工具栏「图片」按钮打开系统相册选图；与 WebChromeClient 的文件选择器分开。 */
         private const val PICK_IMAGE_REQUEST_CODE = 9032
@@ -2260,7 +2341,12 @@ class BrowserActivity : Activity() {
   };
 
   const resetForPage = path => {
-    cancelSweep(false);
+    // 路由切换取消进行中的扫掠时补发信号：原生遮罩可能正在等收集完成，
+     // 不发信号会让新导航白等超时兜底（信号会被原生按页面归属校验过滤）
+    if (state.sweeping) {
+      cancelSweep(false);
+      console.log('OUTLINE_SWEEP:done:' + location.pathname);
+    }
     state.path = path;
     state.entries = [];
     state.byKey = {};
@@ -2528,8 +2614,27 @@ class BrowserActivity : Activity() {
 
   window.__notionToggleOutline = toggleOutline;
   window.__notionCloseOutline = closeOutline;
-  // 渲染探针确认内容稳定后由原生调用：自动后台收集大纲，点开大纲即秒出完整列表
-  window.__nliteAutoSweep = () => { sweep(null); };
+  // 预载入口：渲染探针确认内容稳定后由原生在遮罩下调用，收集完成经
+  // console 回传 OUTLINE_SWEEP:done 信号（附带 pathname 供原生校验页面
+  // 归属），原生收到后才撤遮罩——用户全程看不到扫掠滚动。
+  // done 信号必须保证发出（含 sweep 早退/异常路径），否则原生只能等
+  // 超时兜底，遮罩无谓多挂几秒。
+  window.__nlitePreloadSweep = () => {
+    let signaled = false;
+    const signal = () => {
+      if (signaled) return;
+      signaled = true;
+      console.log('OUTLINE_SWEEP:done:' + location.pathname);
+    };
+    try {
+      if (state.swept) { signal(); return; }
+      sweep((count, done) => { if (done) signal(); });
+      // sweep 早退（无滚动容器/已在扫掠）时不会有 done 回调，直接放行
+      if (!state.sweeping) signal();
+    } catch (e) {
+      signal();
+    }
+  };
 
   resetForPage(location.pathname);
   ensureButton();

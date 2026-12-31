@@ -284,6 +284,15 @@ internal object BrowserWebViewHolder {
                 writeBrowserLog("page perf: ${message.removePrefix("NOTION_PERF:")}")
                 return true
             }
+            // 大纲扫掠完成信号（JS 附带 pathname）：BrowserActivity 校验页面归属
+            // 后撤遮罩；跨页/跨 Activity 的迟到信号会被代际+路径双重校验拦截
+            if (message.startsWith("OUTLINE_SWEEP:")) {
+                val payload = message.removePrefix("OUTLINE_SWEEP:")
+                val path = payload.substringAfter("done:", "").ifBlank { payload }
+                currentActivity?.onOutlineSweepDone(path)
+                writeBrowserLog("outline sweep signal: $payload")
+                return true
+            }
             when (consoleMessage.messageLevel()) {
                 ConsoleMessage.MessageLevel.ERROR -> writeBrowserLog(
                     "js error: $message " +
