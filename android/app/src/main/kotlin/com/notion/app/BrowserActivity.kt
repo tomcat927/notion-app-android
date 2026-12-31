@@ -1240,7 +1240,9 @@ class BrowserActivity : Activity() {
                 "(window.__nlitePreloadSweep(),'sweep-started'):'no-sweep'}" +
                 "catch(e){return 'no-sweep'}})()",
         ) { r ->
-            if (superseded() || outlineSweepWaitGeneration != generation) {
+            // 代际匹配已隐含「无新导航提交」（提交点均 cancelOutlineSweepWait）；
+            // 再校验 WebView 绑定与挂起态，覆盖换绑等边缘路径。
+            if (webView !== view || isPageLoadPending || outlineSweepWaitGeneration != generation) {
                 return@evaluateJavascript
             }
             if (r?.contains("sweep-started") != true) {
