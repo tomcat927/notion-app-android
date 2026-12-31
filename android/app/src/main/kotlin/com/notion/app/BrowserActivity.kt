@@ -1778,8 +1778,12 @@ class BrowserActivity : Activity() {
         private const val RENDER_REVEAL_POLL_INTERVAL_MS = 200L
         private const val RENDER_REVEAL_MAX_WAIT_MS = 8_000L
 
-        /** 遮罩下大纲扫掠的最长等待；超时强制撤遮罩（宁可短暂跳动不挂死加载页）。 */
-        private const val OUTLINE_SWEEP_MAX_WAIT_MS = 4_000L
+        /**
+         * 遮罩下大纲扫掠的最长等待；超时强制撤遮罩（宁可短暂跳动不挂死加载页）。
+         * 真机实测（2026-12-31 邮箱长页）：探针在 SPA 壳阶段即判稳定，扫掠
+         * 自身承担内容填充+分块加载，全程 ~6s，4s 窗口会错过 done 信号。
+         */
+        private const val OUTLINE_SWEEP_MAX_WAIT_MS = 8_000L
 
         /** 原生工具栏「图片」按钮打开系统相册选图；与 WebChromeClient 的文件选择器分开。 */
         private const val PICK_IMAGE_REQUEST_CODE = 9032
