@@ -671,7 +671,7 @@ class MainActivity : FlutterActivity() {
     private val notePreloadSettleMs = 20_000L
     private val notePreloadMaxLifetimeMs = 90_000L
 
-    /** 预热未结束时最多重试等待的次数（15s × 8 ≈ 2 分钟）。 */
+    /** 预热未结束时最多重试等待的次数（15s × 8 ≈ 2 分钟），超过后直接开始预加载。 */
     private val notePreloadMaxPrewarmWaits = 8
 
     private fun prewarmLikelyNote(pageId: String?) {
@@ -699,7 +699,15 @@ class MainActivity : FlutterActivity() {
 
     private fun waitForPrewarmThenPreloadNote(pageId: String, waitCount: Int) {
         if (waitCount > notePreloadMaxPrewarmWaits) {
-            Log.w(notePreloadTag, "gave up waiting for prewarm after $waitCount tries")
+            // SPA 预热的 WebView 在生命周期内 pending 可能一直不归零（2026-12-31 真机
+            // 回归实测 pending=22 的 script 节点无 perf entry，idle 计数始终归零，
+            // 预热要等到 480s max-lifetime 才释放）。若在这里放弃，笔记预加载在正常
+            // 冷启动路径下永远跑不到，功能被饿死。等满 2 分钟时预热的大头（SPA 壳 +
+            // 页面资源）已完成，剩余只是空闲轮询，直接开始预加载即可。
+            Log.w(notePreloadTag, "prewarm busy after $waitCount tries, proceeding anyway")
+            if (BrowserWebViewHolder.currentActivity == null) {
+                startNotePreload(pageId)
+            }
             return
         }
         if (BrowserWebViewHolder.currentActivity != null) {
